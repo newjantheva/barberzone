@@ -1,0 +1,81 @@
+import { type Page, expect, test } from "@playwright/test";
+
+const noSidewaysScroll = async (page: Page) =>
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+
+test("a barber opens a shop, a customer books and cancels", async ({ page, browser }, info) => {
+  const shop = `Testshop ${info.project.name} ${Date.now()}`;
+  await page.goto("/barber");
+  await page.getByRole("link", { name: "Opret din shop" }).click();
+  await page.getByLabel("Dit navn").fill("Test Barber");
+  await page.getByLabel("Shoppens navn").fill(shop);
+  await page.getByLabel("Adresse").fill("Testvej 1");
+  await page.getByLabel("By", { exact: true }).fill("Testby");
+  await page.getByLabel("Telefon").fill("12 34 56 78");
+  await page.getByLabel("E-mail").fill(`test${Date.now()}@example.com`);
+  await page.getByLabel("Adgangskode").fill("et-langt-kodeord");
+  await page.getByRole("button", { name: "Opret shoppen" }).click();
+
+  await expect(page.getByText("Kunderne kan ikke se din shop endnu.")).toBeVisible();
+  await page.getByRole("link", { name: "Klipninger", exact: true }).click();
+  await page.getByRole("button", { name: "Skægtrim" }).click();
+  await page.getByLabel("Pris i kr.").fill("150");
+  await page.getByRole("button", { name: "Gem klipningen" }).click();
+  await expect(page.getByRole("button", { name: "Ret Skægtrim" })).toBeVisible();
+  await page.getByRole("button", { name: "Åbn for booking" }).click();
+  await expect(page.getByText("Kunderne kan ikke se din shop endnu.")).toBeHidden();
+  await noSidewaysScroll(page);
+
+  // The customer, in another browser
+  const context = await browser.newContext(info.project.use);
+  const customer = await context.newPage();
+  await customer.goto("/");
+  await customer.getByRole("searchbox").fill(shop);
+  await customer.getByRole("button", { name: "Find en stol" }).click();
+  await customer.getByRole("link", { name: shop }).click();
+  await customer.locator("label", { hasText: "Skægtrim" }).click();
+  await customer.locator(".times label").first().click();
+  const time = await customer.locator(".times label").first().innerText();
+  await noSidewaysScroll(customer);
+  await customer.getByLabel("Navn").fill("Kunde Kundesen");
+  await customer.getByLabel("Telefon").fill("87654321");
+  await customer.getByLabel("E-mail").fill("kunde@example.com");
+  await customer.getByRole("button", { name: "Book tiden" }).click();
+  await expect(customer.getByRole("heading", { name: "Din tid er booket" })).toBeVisible();
+  await expect(customer.locator(".ticket")).toContainText(time);
+
+  // The barber sees it on the first open day
+  await page.getByRole("link", { name: "Kalender" }).click();
+  const booked = page.locator(".slot", { hasText: "Kunde Kundesen" });
+  await expect(async () => {
+    if (!(await booked.isVisible())) await page.getByRole("button", { name: "Næste" }).click();
+    await expect(booked).toBeVisible({ timeout: 700 });
+  }).toPass();
+  await booked.click();
+  await expect(page.getByRole("dialog")).toContainText("87654321");
+  await page.getByRole("button", { name: "Luk", exact: true }).click();
+
+  // Walk-in in a taken place is refused, lunch in a free one is not
+  await page.getByRole("button", { name: "Tilføj tid" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Start").selectOption(time);
+  await dialog.getByLabel("Kundens navn").fill("Drop-in");
+  await dialog.getByRole("button", { name: "Gem kunden" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Stolen er optaget");
+  await dialog.locator("label", { hasText: "Luk tiden" }).click();
+  await dialog.getByLabel("Start").selectOption("18.00");
+  await dialog.getByRole("button", { name: "Luk tiden" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".slot.block")).toBeVisible();
+  await noSidewaysScroll(page);
+
+  await customer.getByRole("button", { name: "Aflys tiden" }).click();
+  await customer.getByRole("button", { name: "Ja, aflys tiden" }).click();
+  await expect(customer.getByRole("heading", { name: "Tiden er aflyst" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Log ud" }).click();
+  await expect(page).toHaveURL("/");
+  await page.goto("/barber");
+  await expect(page.getByRole("heading", { name: "Log ind som barber" })).toBeVisible();
+  await context.close();
+});
