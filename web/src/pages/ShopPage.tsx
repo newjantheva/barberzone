@@ -1,11 +1,14 @@
-import { useState } from "react";
-import { useNavigate, useParams } from "react-router";
-import { HORIZON_DAYS } from "../../shared/availability";
-import { DAYS, addDays, dateOf, friendlyDate, timeOf, weekday } from "../../shared/time";
-import { api } from "../api";
-import { Area, ErrorText, Field, Form, Loading, Problem, capital, duration, kr, useLoad, useTitle } from "../ui";
+import { type FormEvent, useCallback, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router";
+import { showPhone } from "../../shared/phone";
+import { DAYS, addDays, clock, dateOf, friendlyDate, timeOf, weekday } from "../../shared/time";
+import { api, photoUrl } from "../api";
+import { Area, Avatar, Cover, ErrorText, Field, Icon, Loading, Problem, Star, Stars, TimePicker, capital, decimal, duration, kr, useAction, useLoad, useTitle } from "../ui";
 
-const SPAN = 14;
+type Data = Awaited<ReturnType<typeof api.getShop>>;
+
+export const mapLink = (s: { name: string; address: string; zip: string; city: string }) =>
+  `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${s.name}, ${s.address}, ${s.zip} ${s.city}`)}`;
 
 export function ShopPage() {
   const slug = useParams().slug!;
@@ -13,147 +16,218 @@ export function ShopPage() {
   useTitle(data?.shop.name ?? "");
   if (error) return <div className="narrow"><Problem error={error} retry={reload} /></div>;
   if (!data) return <div className="narrow"><Loading /></div>;
-  const { shop } = data;
-  return (
-    <div className="narrow">
-      <h1>{shop.name}</h1>
-      <p className="lead">
-        {shop.address}, {shop.city}
-        <br />
-        <a href={`tel:${shop.phone.replace(/ /g, "")}`}>{shop.phone}</a>
-      </p>
-      {shop.description && <p>{shop.description}</p>}
-      <Booker key={shop.id} {...data} />
-    </div>
-  );
+  return <Shop key={data.shop.id} {...data} />;
 }
 
-function Booker({ shop, services, chairs }: Awaited<ReturnType<typeof api.getShop>>) {
-  const navigate = useNavigate();
-  const today = dateOf(Date.now());
-  const [serviceId, setServiceId] = useState("");
-  const [chairId, setChairId] = useState<string | null>(null);
-  const [from, setFrom] = useState(today);
-  const [picked, setPicked] = useState("");
-  const [startsAt, setStartsAt] = useState<number | null>(null);
-  const service = services.find((s) => s.id === serviceId);
+const goTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 
-  const slots = useLoad(
-    async () => (serviceId ? api.getSlots({ slug: shop.slug, serviceId, chairId, from, days: SPAN }) : null),
-    `${serviceId} ${chairId} ${from}`,
-  );
-  const days = slots.data;
-  // Keep the chosen day when it still has times; otherwise take the first that has.
-  const day = days?.find((d) => d.date === picked && d.starts.length) ?? days?.find((d) => d.starts.length);
-  const chosen = startsAt !== null && day?.starts.includes(startsAt) ? startsAt : null;
+function Shop({ shop, services, chairs, photos, rating, reviews }: Data) {
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const today = dateOf(Date.now());
+  // A link can carry a time from the front page, or an earlier visit to book again.
+  const [serviceIds, setServiceIds] = useState(() => (params.get("klip") ?? "").split(",").filter((x) => services.some((s) => s.id === x)));
+  const [chairId, setChairId] = useState(() => chairs.find((c) => c.id === params.get("stol"))?.id ?? null);
+  const [startsAt, setStartsAt] = useState<number | null>(() => Number(params.get("tid")) || null);
+  const [attempt, setAttempt] = useState(0);
+  const { busy, error, run } = useAction();
+
+  const chosen = services.filter((s) => serviceIds.includes(s.id));
+  const ids = chosen.map((s) => s.id);
+  const minutes = chosen.reduce((n, s) => n + s.minutes, 0);
+  const price = chosen.reduce((n, s) => n + s.price, 0);
+  const ready = chosen.length > 0 && startsAt !== null;
+  const work = photos.filter((p) => p.kind === "work");
+  const chairPhoto = (id: string) => photos.find((p) => p.kind === "chair" && p.chairId === id)?.id;
+  const onTime = useCallback((t: number | null) => setStartsAt(t), []);
+
+  const book = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!ready) return;
+    const v = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
+    void run(async () => {
+      try {
+        const { token } = await api.book({ slug: shop.slug, serviceIds: ids, chairId, startsAt, name: v.name!, phone: v.phone!, email: v.email!, note: v.note });
+        await navigate(`/tid/${token}`);
+      } catch (problem) {
+        setAttempt((n) => n + 1);
+        throw problem;
+      }
+    });
+  };
 
   return (
     <>
-      <fieldset className="step">
-        <legend>Vælg klipning</legend>
-        <div className="cuts">
-          {services.map((s) => (
-            <label key={s.id}>
-              <input type="radio" name="service" checked={s.id === serviceId} onChange={() => setServiceId(s.id)} />
-              <span>
-                <strong>{s.name}</strong>
-                {s.description && <small>{s.description}</small>}
-              </span>
-              <span className="price">{kr(s.price)}<small>{duration(s.minutes)}</small></span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-
-      {service && chairs.length > 1 && (
-        <fieldset className="step">
-          <legend>Vælg stol</legend>
-          <div className="chips">
-            {[{ id: null, name: "Første ledige" }, ...chairs].map((c) => (
-              <label key={c.id}>
-                <input type="radio" name="chair" checked={c.id === chairId} onChange={() => setChairId(c.id)} />
-                <span>{c.name}</span>
-              </label>
-            ))}
+      <div className="shop-top">
+        <Cover photo={photos.find((p) => p.kind === "cover")?.id ?? null} name={shop.name} />
+        <div>
+          <h1>{shop.name}</h1>
+          <p>
+            {rating && <span className="score"><Star />{decimal(rating.average)} <button className="quiet" onClick={() => goTo("anmeldelser")}>{rating.count} {rating.count === 1 ? "anmeldelse" : "anmeldelser"}</button></span>}
+            <span>{shop.address}, {shop.zip} {shop.city}</span>
+          </p>
+          <div className="actions">
+            <a className="button" href={`tel:${shop.phone}`}><Icon name="phone" />{showPhone(shop.phone)}</a>
+            <a className="button" href={mapLink(shop)} target="_blank" rel="noreferrer"><Icon name="pin" />Find vej</a>
           </div>
-        </fieldset>
-      )}
+        </div>
+      </div>
 
-      {service && (
-        <fieldset className="step">
-          <legend>Vælg tid</legend>
-          {slots.error ? (
-            <Problem error={slots.error} retry={slots.reload} />
-          ) : !days ? (
-            <Loading />
-          ) : (
-            <>
-              <div className="days">
-                {days.map((d) => (
-                  <button key={d.date} type="button" aria-pressed={d === day} disabled={!d.starts.length} onClick={() => setPicked(d.date)}>
-                    {DAYS[weekday(d.date)]!.slice(0, 3)}
-                    <strong>{Number(d.date.slice(8))}</strong>
-                  </button>
+      <div className="booking">
+        <div>
+          {shop.description && <p className="lead">{shop.description}</p>}
+          {work.length > 0 && (
+            <div className="gallery" tabIndex={0} role="group" aria-label="Klip fra shoppen">
+              {work.map((p, n) => <img key={p.id} src={photoUrl(p.id)} alt={`Klip ${n + 1} fra ${shop.name}`} />)}
+            </div>
+          )}
+
+          <fieldset className="step" id="klip">
+            <legend>Vælg klipning</legend>
+            <div className="cuts">
+              {services.map((s) => (
+                <label key={s.id}>
+                  <input type="checkbox" checked={serviceIds.includes(s.id)} onChange={(e) => setServiceIds(e.target.checked ? [...serviceIds, s.id].slice(-4) : serviceIds.filter((x) => x !== s.id))} />
+                  <span className="tick"><Icon name="check" /></span>
+                  <span><strong>{s.name}</strong>{s.description && <small>{s.description}</small>}</span>
+                  <span className="price">{kr(s.price)}<small>{duration(s.minutes)}</small></span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          {chairs.length > 1 && (
+            <fieldset className="step">
+              <legend>Vælg barber</legend>
+              <div className="people">
+                <label>
+                  <input type="radio" name="chair" checked={chairId === null} onChange={() => setChairId(null)} />
+                  <span><span className="avatar any"><Icon name="shuffle" /></span><strong>Første ledige</strong><small>Lige meget hvem</small></span>
+                </label>
+                {chairs.map((c, n) => (
+                  <label key={c.id}>
+                    <input type="radio" name="chair" checked={chairId === c.id} onChange={() => setChairId(c.id)} />
+                    <span>
+                      <Avatar name={c.name} photo={chairPhoto(c.id)} tone={n} />
+                      <strong>{c.name}</strong>
+                      <small>{c.nextFree ? `Ledig ${soon(c.nextFree, today)}` : "Optaget"}</small>
+                    </span>
+                  </label>
                 ))}
               </div>
-              {day ? (
-                <>
-                  <h3>{capital(friendlyDate(day.date, today))}</h3>
-                  <div className="times">
-                    {day.starts.map((t) => (
-                      <label key={t}>
-                        <input type="radio" name="time" checked={t === chosen} onChange={() => setStartsAt(t)} />
-                        <span>{timeOf(t)}</span>
-                      </label>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <p>Ingen ledige tider i de to uger.</p>
-              )}
-              <div className="actions">
-                {from > today && <button type="button" onClick={() => setFrom(addDays(from, -SPAN))}>Tidligere datoer</button>}
-                {addDays(from, SPAN) <= addDays(today, HORIZON_DAYS) && (
-                  <button type="button" onClick={() => setFrom(addDays(from, SPAN))}>Senere datoer</button>
-                )}
-              </div>
-            </>
+            </fieldset>
           )}
-        </fieldset>
-      )}
 
-      {service && day && chosen !== null && (
-        <section className="step">
-          <h2>Dine oplysninger</h2>
-          <p className="summary">
-            {service.name}, {friendlyDate(day.date, today)} kl. {timeOf(chosen)}. {kr(service.price)}, som du betaler i shoppen.
-          </p>
-          <Form
-            submit="Book tiden"
-            onSubmit={async (v) => {
-              try {
-                const { token } = await api.book({
-                  slug: shop.slug, serviceId, chairId, startsAt: chosen,
-                  name: v.name!, phone: v.phone!, email: v.email!, note: v.note,
-                });
-                await navigate(`/tid/${token}`);
-              } catch (e) {
-                await slots.reload();
-                throw e;
-              }
-            }}
-          >
-            <Field label="Navn" name="name" autoComplete="name" required maxLength={80} />
-            <Field label="Telefon" name="phone" type="tel" autoComplete="tel" required />
-            <Field label="E-mail" name="email" type="email" autoComplete="email" required hint="Her sender vi din bekræftelse og et link til at aflyse." />
-            <Area label="Besked til barberen (valgfri)" name="note" maxLength={300} />
-            <small>{shop.name} ser dine oplysninger og bruger dem til din tid.</small>
-          </Form>
-        </section>
-      )}
-      {service && days && startsAt !== null && chosen === null && day && (
-        <ErrorText>Tiden kl. {timeOf(startsAt)} er ikke ledig her. Vælg en anden.</ErrorText>
-      )}
+          <fieldset className="step" id="tid">
+            <legend>Vælg tid</legend>
+            {chosen.length ? (
+              <TimePicker
+                id={`${ids.join()} ${chairId} ${attempt}`}
+                first={params.get("fra") ?? undefined}
+                value={startsAt}
+                onChange={onTime}
+                load={(from, days) => api.getSlots({ slug: shop.slug, serviceIds: ids, chairId, from, days })}
+              />
+            ) : (
+              <p className="soft">Vælg en klipning, så viser vi de tider, der er plads til.</p>
+            )}
+          </fieldset>
+
+          {ready && (
+            <form className="step form" id="book" onSubmit={book}>
+              <h2>Dine oplysninger</h2>
+              <Field label="Navn" name="name" autoComplete="name" required maxLength={80} />
+              <div className="pair">
+                <Field label="Telefon" name="phone" type="tel" autoComplete="tel" required />
+                <Field label="E-mail" name="email" type="email" autoComplete="email" required />
+              </div>
+              <Area label="Besked til barberen (valgfri)" name="note" maxLength={300} />
+              <small>
+                Du får en bekræftelse og en påmindelse dagen før.
+                {shop.cancelHours > 0 && ` Du kan flytte eller aflyse indtil ${shop.cancelHours} timer før.`} {shop.name} bruger kun dine oplysninger til din tid.
+              </small>
+            </form>
+          )}
+
+          <Reviews reviews={reviews} chairs={chairs} />
+          <About shop={shop} chairs={chairs} />
+        </div>
+
+        <aside className="order" aria-live="polite">
+          <div>
+            <p className="order-what">{chosen.length ? chosen.map((s) => s.name).join(" + ") : "Din tid"}</p>
+            <p className="soft">
+              {startsAt !== null && chosen.length > 0 ? `${capital(friendlyDate(dateOf(startsAt), today))} kl. ${timeOf(startsAt)}, ${kr(price)}` : chosen.length ? `${duration(minutes)}, ${kr(price)}` : "Ikke valgt endnu"}
+            </p>
+            <ErrorText>{error}</ErrorText>
+          </div>
+          {ready ? (
+            <button className="primary" form="book" disabled={busy}>Book tiden</button>
+          ) : (
+            <button className="primary" onClick={() => goTo(chosen.length ? "tid" : "klip")}>{chosen.length ? "Vælg tid" : "Vælg klipning"}</button>
+          )}
+        </aside>
+      </div>
     </>
+  );
+}
+
+function soon(ms: number, today: string): string {
+  const day = dateOf(ms);
+  return day <= addDays(today, 1) ? friendlyDate(day, today) : `${DAYS[weekday(day)]!.slice(0, 3)} ${Number(day.slice(8))}.`;
+}
+
+function Reviews({ reviews, chairs }: Pick<Data, "reviews" | "chairs">) {
+  if (!reviews.length) return null;
+  return (
+    <section className="step" id="anmeldelser">
+      <h2>Anmeldelser</h2>
+      <p className="soft">Kun kunder, der har booket og haft en tid her, kan anmelde.</p>
+      <ul className="reviews">
+        {reviews.map((r) => {
+          const chair = chairs.find((c) => c.id === r.chairId);
+          return (
+            <li key={r.id}>
+              <Stars rating={r.rating} />
+              {r.text && <p>{r.text}</p>}
+              <small>{r.name}{chair && `, klippet af ${chair.name}`}</small>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function About({ shop, chairs }: Pick<Data, "shop" | "chairs">) {
+  const today = weekday(dateOf(Date.now()));
+  const pay = [shop.mobilepay && "MobilePay", shop.card && "kort", shop.cash && "kontanter"].filter(Boolean);
+  return (
+    <section className="step">
+      <h2>Praktisk</h2>
+      <div className="facts">
+        <table>
+          <tbody>
+            {DAYS.map((d, n) => {
+              const open = chairs.flatMap((c) => c.hours[n] ?? []);
+              return (
+                <tr key={d} className={n === today ? "today" : undefined}>
+                  <th scope="row">{capital(d)}</th>
+                  <td>{open.length ? `${clock(Math.min(...open.map((h) => h.from)))}–${clock(Math.max(...open.map((h) => h.to)))}` : "Lukket"}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <dl>
+          {shop.closedHolidays && <><dt>Helligdage</dt><dd>Lukket</dd></>}
+          <dt>Drop-in</dt><dd>{shop.dropIn ? "Du kan også bare komme forbi" : "Kun med tid"}</dd>
+          {pay.length > 0 && <><dt>Betaling</dt><dd>{capital(pay.join(", "))}</dd></>}
+          {shop.cancelHours > 0 && <><dt>Afbud</dt><dd>Senest {shop.cancelHours} timer før</dd></>}
+          {shop.instagram && <><dt>Instagram</dt><dd><a href={`https://www.instagram.com/${shop.instagram}/`} target="_blank" rel="noreferrer">@{shop.instagram}</a></dd></>}
+          {shop.cvr && <><dt>CVR</dt><dd>{shop.cvr}</dd></>}
+        </dl>
+      </div>
+    </section>
   );
 }

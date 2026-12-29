@@ -25,6 +25,11 @@ async function overHttp(name: string, input: unknown): Promise<unknown> {
   return body;
 }
 
+/** Filled by the demo, which has no server to fetch pictures from. */
+export const demoPhotos = new Map<string, string>();
+
+export const photoUrl = (id: string) => (isDemo ? demoPhotos.get(id) ?? "" : `/foto/${id}`);
+
 const send = isDemo ? async (name: string, input: unknown) => (await import("./demoApi")).inBrowser(name, input) : overHttp;
 
 /** Every action from shared/api.ts, typed: `api.book({...})`. */

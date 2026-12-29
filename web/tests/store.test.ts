@@ -2,6 +2,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type Api, type Mail, perform } from "../shared/api";
 import { memoryStore } from "../shared/memoryStore";
+import { runJobs } from "../shared/jobs";
 import type { Store } from "../shared/store";
 import { addDays, at } from "../shared/time";
 import { migrate, pgStore } from "../server/pgStore";
@@ -14,12 +15,13 @@ if (pool) beforeAll(() => migrate(pool));
 afterAll(() => pool?.end());
 
 const MONDAY = "2027-03-01";
-const signUp = { name: "Ali", shopName: "Den Blå Barber", address: "Gade 1", city: "Aarhus", phone: "12345678", email: "ali@example.com", password: "langt-kodeord" };
+const signUp = { name: "Ali", shopName: "Den Blå Barber", address: "Gade 1", zip: "8000", city: "Aarhus", phone: "12345678", email: "ali@example.com", password: "langt-kodeord" };
 const guest = { name: "Kunde", phone: "87654321", email: "kunde@example.com" };
 
 function suite(makeStore: () => Promise<Store>) {
   let store: Store;
   let mails: Mail[];
+  let sms: string[];
   let now: number;
 
   function visitor(): Api {
@@ -30,6 +32,7 @@ function suite(makeStore: () => Promise<Store>) {
           store, now: () => now, session,
           setSession: (t) => (session = t),
           sendMail: (m) => mails.push(m),
+          sendSms: (phone, text) => sms.push(`${phone} ${text}`),
           hashPassword: async (p) => `hash:${p}`,
           checkPassword: async (p, h) => h === `hash:${p}`,
           siteUrl: "http://site",
@@ -51,6 +54,7 @@ function suite(makeStore: () => Promise<Store>) {
   beforeEach(async () => {
     store = await makeStore();
     mails = [];
+    sms = [];
     now = at(MONDAY, 8 * 60);
   });
 
@@ -66,21 +70,22 @@ function suite(makeStore: () => Promise<Store>) {
   it("books, mails a link, shows and cancels a time", async () => {
     const { barber, slug, serviceId, chairs } = await openShop();
     const customer = visitor();
-    const slots = { slug, serviceId, chairId: null, from: MONDAY, days: 1 };
+    const slots = { slug, serviceIds: [serviceId], chairId: null, from: MONDAY, days: 1 };
     const [day] = await customer.getSlots(slots);
     expect(day!.starts).toHaveLength(31); // 09.00 to 16.30
     const startsAt = day!.starts[0]!;
-    const { token } = await customer.book({ slug, serviceId, chairId: chairs[0]!.id, startsAt, ...guest });
+    const { token } = await customer.book({ slug, serviceIds: [serviceId], chairId: chairs[0]!.id, startsAt, ...guest });
 
     expect(mails[0]!.text).toContain(`http://site/tid/${token}`);
     expect((await customer.getSlots(slots))[0]!.starts).not.toContain(startsAt);
-    expect(await customer.getBooking({ token })).toMatchObject({ serviceName: "Klip", chairName: "Ali", startsAt, canCancel: true });
+    expect(await customer.getBooking({ token })).toMatchObject({ serviceName: "Klip", chairName: "Ali", startsAt, canChange: true, canReview: false });
     expect(await barber.getDay({ date: MONDAY })).toMatchObject([{ customerName: "Kunde", startsAt }]);
     expect(await barber.getDay({ date: addDays(MONDAY, 1) })).toEqual([]);
 
     await customer.cancelBooking({ token });
     await customer.cancelBooking({ token });
-    expect(mails).toHaveLength(2);
+    // Booked and cancelled, to the customer and the shop
+    expect(mails.map((m) => m.to)).toEqual([guest.email, signUp.email, guest.email, signUp.email]);
     expect((await customer.getSlots(slots))[0]!.starts).toContain(startsAt);
   });
 
@@ -88,7 +93,7 @@ function suite(makeStore: () => Promise<Store>) {
     const { slug, serviceId } = await openShop(2);
     const startsAt = at(MONDAY, 10 * 60);
     const results = await Promise.allSettled(
-      Array.from({ length: 8 }, () => visitor().book({ slug, serviceId, chairId: null, startsAt, ...guest })),
+      Array.from({ length: 8 }, () => visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt, ...guest })),
     );
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
   });
@@ -96,13 +101,13 @@ function suite(makeStore: () => Promise<Store>) {
   it("refuses times that are past, closed, off the grid or too far ahead", async () => {
     const { slug, serviceId } = await openShop();
     for (const startsAt of [at(MONDAY, 7 * 60), at(MONDAY, 16 * 60 + 45), at(MONDAY, 9 * 60 + 7), at(addDays(MONDAY, 6), 600), at(addDays(MONDAY, 63), 600)]) {
-      await expect(visitor().book({ slug, serviceId, chairId: null, startsAt, ...guest })).rejects.toThrow("blevet taget");
+      await expect(visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt, ...guest })).rejects.toThrow("blevet taget");
     }
   });
 
   it("shows when chairs are busy but never by whom", async () => {
     const { slug, serviceId } = await openShop();
-    await visitor().book({ slug, serviceId, chairId: null, startsAt: at(MONDAY, 540), ...guest });
+    await visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt: at(MONDAY, 540), ...guest });
     const list = await visitor().listShops({ query: "aarhus" });
     expect(list[0]!.nextFree).toBe(at(MONDAY, 570));
     expect(JSON.stringify(list)).not.toContain("Kunde");
@@ -116,7 +121,7 @@ function suite(makeStore: () => Promise<Store>) {
     await barber.addWalkIn({ chairId, serviceId, date: MONDAY, start: 600, name: "Bo" });
     await expect(barber.blockTime({ chairId, date: MONDAY, start: 615, end: 660 })).rejects.toThrow("Stolen er optaget");
     await barber.blockTime({ chairId, date: MONDAY, start: 720, end: 750, note: "Frokost" });
-    await visitor().book({ slug, serviceId, chairId, startsAt: at(MONDAY, 840), ...guest });
+    await visitor().book({ slug, serviceIds: [serviceId], chairId, startsAt: at(MONDAY, 840), ...guest });
 
     const day = await barber.getDay({ date: MONDAY });
     expect(day.map((b) => b.kind)).toEqual(["booking", "block", "booking"]);
@@ -126,6 +131,101 @@ function suite(makeStore: () => Promise<Store>) {
     await barber.setStatus({ id: day[0]!.id, from: "booked", to: "no_show" });
     await barber.blockTime({ chairId, date: MONDAY, start: 600, end: 630 });
     await expect(barber.setStatus({ id: day[0]!.id, from: "no_show", to: "booked" })).rejects.toThrow("noget andet");
+  });
+
+  it("adds up several cuts in one visit", async () => {
+    const { barber, slug, serviceId } = await openShop();
+    await barber.saveService({ id: null, name: "Skæg", minutes: 45, price: 120 });
+    const other = (await barber.myShop({})).services[1]!.id;
+    const { token } = await visitor().book({ slug, serviceIds: [serviceId, other], chairId: null, startsAt: at(MONDAY, 600), ...guest });
+    expect(await visitor().getBooking({ token })).toMatchObject({ serviceName: "Klip + Skæg", price: 320, endsAt: at(MONDAY, 675), serviceIds: [serviceId, other] });
+  });
+
+  it("moves a time, but not onto another", async () => {
+    const { slug, serviceId } = await openShop();
+    const book = (minutes: number) => visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt: at(MONDAY, minutes), ...guest });
+    const { token } = await book(600);
+    await book(660);
+    await expect(visitor().moveBooking({ token, startsAt: at(MONDAY, 645) })).rejects.toThrow("blevet taget");
+    const [day] = await visitor().getMoveSlots({ token, from: MONDAY, days: 1 });
+    expect(day!.starts).toContain(at(MONDAY, 615)); // may overlap its own old time
+    await visitor().moveBooking({ token, startsAt: at(MONDAY, 615) });
+    expect((await visitor().getBooking({ token })).startsAt).toBe(at(MONDAY, 615));
+  });
+
+  it("closes on public holidays, unless the shop is open", async () => {
+    const { barber, slug, serviceId } = await openShop();
+    const ask = async () => (await visitor().getSlots({ slug, serviceIds: [serviceId], chairId: null, from: "2027-03-25", days: 1 }))[0]!;
+    expect(await ask()).toMatchObject({ starts: [], closed: "Skærtorsdag" });
+    const { shop } = await barber.myShop({});
+    await barber.saveShop({ ...shop, closedHolidays: false });
+    expect((await ask()).starts).toHaveLength(31);
+  });
+
+  it("keeps the shop's deadline for changes", async () => {
+    const { barber, slug, serviceId } = await openShop();
+    await barber.saveShop({ ...(await barber.myShop({})).shop, cancelHours: 3 });
+    const { token } = await visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt: at(MONDAY, 720), ...guest });
+    now = at(MONDAY, 600);
+    expect(await visitor().getBooking({ token })).toMatchObject({ canChange: false, upcoming: true });
+    await expect(visitor().cancelBooking({ token })).rejects.toThrow("for sent");
+    await expect(visitor().moveBooking({ token, startsAt: at(MONDAY, 780) })).rejects.toThrow("for sent");
+  });
+
+  it("takes one review from someone who has been there", async () => {
+    const { slug, serviceId } = await openShop();
+    const { token } = await visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt: at(MONDAY, 600), ...guest });
+    await expect(visitor().addReview({ token, rating: 5 })).rejects.toThrow("når du har været");
+    now = at(MONDAY, 700);
+    await visitor().addReview({ token, rating: 4, text: "Fint" });
+    await expect(visitor().addReview({ token, rating: 1 })).rejects.toThrow("allerede");
+    expect(await visitor().getShop({ slug })).toMatchObject({ rating: { count: 1, average: 4 }, reviews: [{ name: "Kunde", text: "Fint" }] });
+  });
+
+  it("reminds once, a day before, and forgets old customers", async () => {
+    const { barber, slug, serviceId } = await openShop();
+    const startsAt = at(addDays(MONDAY, 3), 600);
+    await visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt, ...guest });
+    await visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt: at(MONDAY, 600), ...guest });
+    const jobs = { store, now: () => now, sendMail: (m: Mail) => mails.push(m), sendSms: (p: string, t: string) => sms.push(`${p} ${t}`) };
+    await runJobs(jobs, 24);
+    expect(sms).toEqual([]);
+    now = startsAt - 20 * 3_600_000;
+    await Promise.all([runJobs(jobs, 24), runJobs(jobs, 24)]);
+    expect(sms).toHaveLength(1);
+    expect(sms[0]).toMatch(/^\+4587654321 Husk din tid/);
+    now = at(addDays(MONDAY, 400), 600);
+    await runJobs(jobs, 12);
+    await barber.logIn({ email: signUp.email, password: signUp.password });
+    expect((await barber.getDay({ date: MONDAY }))[0]).toMatchObject({ customerName: "Slettet", customerPhone: "", price: 200 });
+  });
+
+  it("gathers customers and numbers", async () => {
+    const { barber, serviceId, chairs } = await openShop();
+    const chairId = chairs[0]!.id;
+    for (const [start, phone] of [[540, "11111111"], [600, "+45 11 11 11 11"], [660, "22222222"]] as const) {
+      await barber.addWalkIn({ chairId, serviceId, date: MONDAY, start, name: "Bo", phone });
+    }
+    now = at(MONDAY, 720);
+    const last = (await barber.getDay({ date: MONDAY }))[2]!;
+    await barber.setStatus({ id: last.id, from: "booked", to: "no_show" });
+    expect(await barber.getCustomers({})).toMatchObject([{ phone: "+4511111111", visits: 2, spent: 400 }, { visits: 0, noShows: 1 }]);
+    expect(await barber.getStats({})).toMatchObject({ recent: { revenue: 400, customers: 2, noShows: 1 }, services: [{ name: "Klip", count: 2 }] });
+  });
+
+  it("stores real pictures only, and one cover", async () => {
+    const { barber, slug } = await openShop();
+    const jpeg = btoa(String.fromCharCode(0xff, 0xd8, 0xff, 1, 2));
+    await expect(barber.addPhoto({ kind: "work", chairId: null, data: btoa("<svg onload=alert(1)>") })).rejects.toThrow("JPG");
+    await barber.addPhoto({ kind: "cover", chairId: null, data: jpeg });
+    await barber.addPhoto({ kind: "cover", chairId: null, data: jpeg });
+    const { photos } = await visitor().getShop({ slug });
+    expect(photos).toHaveLength(1);
+    expect(await store.photoData(photos[0]!.id)).toMatchObject({ type: "image/jpeg" });
+    const thief = visitor();
+    await thief.signUp({ ...signUp, email: "tyv@example.com" });
+    await thief.removePhoto({ id: photos[0]!.id });
+    expect((await visitor().getShop({ slug })).photos).toHaveLength(1);
   });
 
   it("keeps shops apart", async () => {

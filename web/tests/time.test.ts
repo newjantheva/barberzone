@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { freeSlots } from "../shared/availability";
 import { at, dateOf, friendlyDate, longDate, timeOf, weekday } from "../shared/time";
+import { holidayName } from "../shared/holidays";
+import { parsePhone, showPhone } from "../shared/phone";
 import type { Hours } from "../shared/types";
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -41,5 +43,20 @@ describe("free times", () => {
   it("offers nothing on closed days or in the past", () => {
     expect(freeSlots({ ...base, busy: [], date: "2027-03-02" })).toEqual([]);
     expect(show(freeSlots({ ...base, busy: [], now: at(base.date, 615) }))).toEqual(["10.30"]);
+  });
+});
+
+describe("Danish details", () => {
+  it("knows the public holidays", () => {
+    const year = (y: number) => Array.from({ length: 366 }, (_, d) => new Date(Date.UTC(y, 0, 1 + d)).toISOString().slice(0, 10)).filter((d) => d.startsWith(`${y}`) && holidayName(d));
+    expect(year(2026)).toEqual(["2026-01-01", "2026-04-02", "2026-04-03", "2026-04-05", "2026-04-06", "2026-05-14", "2026-05-24", "2026-05-25", "2026-12-25", "2026-12-26"]);
+    expect(holidayName("2027-03-28")).toBe("Påskedag");
+  });
+
+  it("reads phone numbers the way people write them", () => {
+    for (const x of ["12345678", "12 34 56 78", "+45 12345678", "0045 12 34 56 78"]) expect(parsePhone(x)).toBe("+4512345678");
+    for (const x of ["1234567", "abc", "123456789"]) expect(parsePhone(x)).toBeNull();
+    expect(showPhone("+4512345678")).toBe("12 34 56 78");
+    expect(showPhone("+46701234567")).toBe("+46701234567");
   });
 });

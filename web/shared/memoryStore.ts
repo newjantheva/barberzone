@@ -1,5 +1,5 @@
 import { Taken, type Store } from "./store";
-import type { Booking, Chair, Service, Shop, User } from "./types";
+import type { Booking, Chair, Photo, Review, Service, Shop, User } from "./types";
 
 export function memoryStore(): Store {
   const shops = new Map<string, Shop>();
@@ -10,6 +10,8 @@ export function memoryStore(): Store {
   const chairs = new Map<string, Chair>();
   const bookings = new Map<string, Booking>();
   const tokens = new Map<string, string>();
+  const reviews = new Map<string, Review>();
+  const photos = new Map<string, Photo & { data: Uint8Array; type: string }>();
 
   const copy = <T>(x: T | undefined | null): T | null => (x ? structuredClone(x) : null);
   const overlaps = (b: Booking) =>
@@ -37,11 +39,17 @@ export function memoryStore(): Store {
     async publishedShops(query) {
       const q = query.toLowerCase();
       return [...shops.values()]
-        .filter((s) => s.published && `${s.name} ${s.address} ${s.city}`.toLowerCase().includes(q))
+        .filter((s) => {
+          const cuts = [...services.values()].filter((x) => x.shopId === s.id).map((x) => x.name);
+          return s.published && [s.name, s.address, s.zip, s.city, ...cuts].join(" ").toLowerCase().includes(q);
+        })
         .sort((a, b) => a.name.localeCompare(b.name, "da"))
         .map((s) => copy(s)!);
     },
 
+    async ownerEmail(shopId) {
+      return [...users.values()].find((u) => u.shopId === shopId)?.email ?? null;
+    },
     async userByEmail(email) {
       return copy([...users.values()].find((u) => u.email === email));
     },
@@ -110,10 +118,52 @@ export function memoryStore(): Store {
       b.status = to;
       return copy(b);
     },
+    async moveBooking(shopId, id, startsAt, endsAt, reminded) {
+      const b = bookings.get(id);
+      if (!b || b.shopId !== shopId || b.status !== "booked") return null;
+      const moved = { ...b, startsAt, endsAt, reminded };
+      if (overlaps(moved)) throw new Taken("time");
+      bookings.set(id, moved);
+      return copy(moved);
+    },
+    async claimReminders(now, until) {
+      const due = [...bookings.values()].filter((b) => !b.reminded && b.status === "booked" && b.startsAt > now && b.startsAt <= until);
+      for (const b of due) b.reminded = true;
+      return due.map((b) => copy(b)!);
+    },
+    async forgetCustomers(before) {
+      for (const b of bookings.values()) {
+        if (b.endsAt < before && b.kind === "booking") Object.assign(b, { customerName: "Slettet", customerPhone: "", customerEmail: "", note: "" });
+      }
+    },
     async hasUpcoming(chairId, now) {
       return [...bookings.values()].some(
         (b) => b.chairId === chairId && b.kind === "booking" && b.status === "booked" && b.endsAt > now,
       );
+    },
+
+    async reviews(shopIds) {
+      return [...reviews.values()].filter((r) => shopIds.includes(r.shopId)).sort((a, b) => b.createdAt - a.createdAt).map((r) => copy(r)!);
+    },
+    async addReview(review) {
+      if (reviews.has(review.bookingId)) return false;
+      reviews.set(review.bookingId, copy(review)!);
+      return true;
+    },
+
+    async photos(shopIds) {
+      return [...photos.values()]
+        .filter((p) => shopIds.includes(p.shopId))
+        .map(({ id, shopId, kind, chairId }) => ({ id, shopId, kind, chairId }));
+    },
+    async addPhoto(photo, data, type) {
+      photos.set(photo.id, { ...photo, data, type });
+    },
+    async removePhoto(shopId, id) {
+      if (photos.get(id)?.shopId === shopId) photos.delete(id);
+    },
+    async photoData(id) {
+      return photos.get(id) ?? null;
     },
   };
 }

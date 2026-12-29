@@ -1,6 +1,6 @@
 import { Link, NavLink, Navigate, Outlet, useNavigate, useOutletContext } from "react-router";
 import { RequestError, api } from "../api";
-import { ErrorText, Loading, Problem, useAction, useLoad } from "../ui";
+import { ErrorText, Icon, Loading, Problem, useAction, useLoad } from "../ui";
 
 type Mine = Awaited<ReturnType<typeof api.myShop>> & { reload: () => Promise<void> };
 export const useMine = () => useOutletContext<Mine>();
@@ -22,10 +22,12 @@ export function BarberLayout() {
         }}>Log ud</button>
       </div>
       <nav className="tabs">
-        <NavLink to="/barber" end>Kalender</NavLink>
-        <NavLink to="/barber/klipninger">Klipninger</NavLink>
-        <NavLink to="/barber/stole">Stole</NavLink>
-        <NavLink to="/barber/shop">Shop</NavLink>
+        <NavLink to="/barber" end><Icon name="calendar" />Kalender</NavLink>
+        <NavLink to="/barber/kunder"><Icon name="user" />Kunder</NavLink>
+        <NavLink to="/barber/tal"><Icon name="chart" />Tal</NavLink>
+        <NavLink to="/barber/klipninger"><Icon name="scissors" />Klipninger</NavLink>
+        <NavLink to="/barber/stole"><Icon name="chair" />Stole</NavLink>
+        <NavLink to="/barber/shop"><Icon name="shop" />Shop</NavLink>
       </nav>
       {!shop.published && (
         <div className="notice">

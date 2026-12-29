@@ -2,8 +2,9 @@ import { useState } from "react";
 import { DAYS, clock } from "../../shared/time";
 import type { Chair, Hours } from "../../shared/types";
 import { api } from "../api";
-import { Confirm, Dialog, Field, Form, capital, quarters, useTitle } from "../ui";
+import { Avatar, Confirm, Dialog, Field, Form, capital, quarters, useTitle } from "../ui";
 import { useMine } from "./BarberLayout";
+import { PhotoButton } from "./photo";
 
 const DEFAULT_DAY = { from: 540, to: 1020 };
 
@@ -23,7 +24,8 @@ function summary(hours: Hours): string {
 
 export function Chairs() {
   useTitle("Stole");
-  const { chairs, reload } = useMine();
+  const { chairs, photos, reload } = useMine();
+  const photoOf = (id: string) => photos.find((p) => p.kind === "chair" && p.chairId === id)?.id;
   const [draft, setDraft] = useState<Omit<Chair, "id" | "shopId"> & { id: string | null } | null>(null);
   const close = () => setDraft(null);
   return (
@@ -34,8 +36,9 @@ export function Chairs() {
       </div>
       <p>Én stol for hver barber, der klipper samtidig. Kunderne ser navnet.</p>
       <ul className="rows">
-        {chairs.map((c) => (
+        {chairs.map((c, n) => (
           <li key={c.id}>
+            <Avatar name={c.name} photo={photoOf(c.id)} tone={n} />
             <span><strong>{c.name}</strong><small>{capital(summary(c.hours))}</small></span>
             <button onClick={() => setDraft(c)} aria-label={`Ret ${c.name}`}>Ret</button>
           </li>
@@ -43,6 +46,7 @@ export function Chairs() {
       </ul>
       {draft && (
         <Dialog title={draft.id ? `Ret ${draft.name}` : "Tilføj stol"} onClose={close}>
+          {draft.id && <PhotoButton kind="chair" chairId={draft.id} onDone={reload}>{photoOf(draft.id) ? "Skift billede" : "Tilføj billede"}</PhotoButton>}
           <Form
             submit="Gem stolen"
             onSubmit={async (v) => {

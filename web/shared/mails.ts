@@ -1,7 +1,11 @@
 import type { Mail } from "./api";
+import { showPhone } from "./phone";
 import { dateOf, longDate, timeOf } from "./time";
 import type { Booking, Shop } from "./types";
 
+const pay = (shop: Shop) => (shop.mobilepay ? `Du betaler i shoppen, fx med MobilePay til ${shop.mobilepay}.` : "Du betaler i shoppen.");
+const deadline = (shop: Shop) => (shop.cancelHours ? ` Det kan du gøre indtil ${shop.cancelHours} timer før.` : "");
+const place = (shop: Shop) => `${shop.name}, ${shop.address}, ${shop.zip} ${shop.city}`;
 const when = (b: Booking) => `${longDate(dateOf(b.startsAt))} kl. ${timeOf(b.startsAt)}`;
 
 export const confirmed = (b: Booking, shop: Shop, chair: string, link: string): Mail => ({
@@ -13,13 +17,15 @@ Din tid er booket.
 
 ${b.serviceName} hos ${chair}
 ${when(b)}
-${shop.name}, ${shop.address}, ${shop.city}
-Pris: ${b.price} kr. Du betaler i shoppen.
+${place(shop)}
+Pris: ${b.price} kr. ${pay(shop)}
 
-Se eller aflys tiden her:
+Se, flyt eller aflys tiden her.${deadline(shop)}
 ${link}
 
-Ring til shoppen på ${shop.phone}, hvis du bliver forsinket.`,
+Efter besøget kan du anmelde klipningen på det samme link.
+
+Ring til shoppen på ${showPhone(shop.phone)}, hvis du bliver forsinket.`,
 });
 
 export const cancelledByShop = (b: Booking, shop: Shop, link: string): Mail => ({
@@ -32,7 +38,7 @@ ${shop.name} har desværre måttet aflyse din tid ${when(b)}.
 Find en ny tid her:
 ${link}
 
-Du kan også ringe til shoppen på ${shop.phone}.`,
+Du kan også ringe til shoppen på ${showPhone(shop.phone)}.`,
 });
 
 // The shop sees the freed time in its own calendar; the customer gets the receipt.
@@ -53,4 +59,47 @@ Vælg en ny adgangskode her. Linket virker i en time og kan kun bruges én gang:
 ${link}
 
 Har du ikke bedt om det, kan du slette denne mail. Din adgangskode er ikke ændret.`,
+});
+
+export const moved = (b: Booking, shop: Shop): Mail => ({
+  to: b.customerEmail,
+  subject: `Din nye tid hos ${shop.name}, ${when(b)}`,
+  text: `Hej ${b.customerName}
+
+Din tid er flyttet til ${when(b)}.
+
+${b.serviceName}
+${place(shop)}
+
+Linket fra din bekræftelse virker stadig.`,
+});
+
+// The link can't be repeated: only its fingerprint is stored.
+export const reminder = (b: Booking, shop: Shop): Mail => ({
+  to: b.customerEmail,
+  subject: `Husk din tid hos ${shop.name}, ${when(b)}`,
+  text: `Hej ${b.customerName}
+
+Du har en tid ${when(b)}.
+
+${b.serviceName}
+${place(shop)}
+
+Kan du ikke komme, så brug linket i din bekræftelse, eller ring til shoppen på ${showPhone(shop.phone)}.`,
+});
+
+export const reminderSms = (b: Booking, shop: Shop) =>
+  `Husk din tid hos ${shop.name} ${when(b)}, ${shop.address}. Kan du ikke komme, så ring på ${showPhone(shop.phone)}.`;
+
+export const cancelledSms = (b: Booking, shop: Shop) =>
+  `${shop.name} har desværre måttet aflyse din tid ${when(b)}. Ring på ${showPhone(shop.phone)} for en ny.`;
+
+const customer = (b: Booking) => `${b.customerName}, ${showPhone(b.customerPhone)}\n${b.serviceName}\n${when(b)}`;
+
+export const toShop = (to: string, what: "Ny tid" | "Flyttet tid" | "Aflyst tid", b: Booking, siteUrl: string): Mail => ({
+  to,
+  subject: `${what}: ${b.customerName}, ${when(b)}`,
+  text: `${customer(b)}${b.note ? `\n\nBesked: ${b.note}` : ""}
+
+Se kalenderen: ${siteUrl}/barber`,
 });

@@ -45,7 +45,10 @@ export function SignUp() {
         <Field label="Dit navn" name="name" autoComplete="name" required maxLength={60} hint="Bliver navnet på den første stol." />
         <Field label="Shoppens navn" name="shopName" autoComplete="organization" required maxLength={80} />
         <Field label="Adresse" name="address" autoComplete="street-address" required maxLength={120} />
-        <Field label="By" name="city" autoComplete="address-level2" required maxLength={60} />
+        <div className="pair zip">
+          <Field label="Postnr." name="zip" inputMode="numeric" autoComplete="postal-code" required maxLength={4} />
+          <Field label="By" name="city" autoComplete="address-level2" required maxLength={60} />
+        </div>
         <Field label="Telefon" name="phone" type="tel" autoComplete="tel" required hint="Kunderne kan se nummeret." />
         <Field label="E-mail" name="email" type="email" autoComplete="username" required hint="Bruger du til at logge ind. Kunderne ser den ikke." />
         <Field label="Adgangskode" {...newPassword} />

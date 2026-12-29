@@ -6,6 +6,6 @@ import { defineConfig } from "vitest/config";
 export default defineConfig(({ mode }) => ({
   plugins: [react(), ...(mode === "preview" ? [viteSingleFile()] : [])],
   build: { outDir: mode === "preview" ? "dist/preview" : "dist/web", emptyOutDir: true },
-  server: { proxy: { "/api": "http://localhost:3000" } },
+  server: { proxy: { "/api": "http://localhost:3000", "/foto": "http://localhost:3000" } },
   test: { include: ["tests/**/*.test.ts"] },
 }));

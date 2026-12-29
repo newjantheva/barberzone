@@ -13,7 +13,7 @@ type Options = Omit<Context, "session" | "setSession"> & {
 const COOKIE = "bz_session";
 
 // Attempts per visitor in ten minutes, for what is worth guessing or spamming.
-const LIMITS: Record<string, number> = { logIn: 10, signUp: 5, requestReset: 5, resetPassword: 10, book: 10 };
+const LIMITS: Record<string, number> = { logIn: 10, signUp: 5, requestReset: 5, resetPassword: 10, book: 10, moveBooking: 20 };
 const WINDOW = 10 * 60_000;
 
 export function createApp(options: Options) {
@@ -51,7 +51,15 @@ export function createApp(options: Options) {
 
   app.get("/api/health", (c) => c.json({ ok: true }));
 
-  app.post("/api/:name", bodyLimit({ maxSize: 20_000 }), async (c) => {
+  // A photo never changes; a new one gets a new address.
+  app.get("/foto/:id", async (c) => {
+    const id = c.req.param("id");
+    const photo = /^[0-9a-f-]{36}$/.test(id) ? await options.store.photoData(id) : null;
+    if (!photo) return c.notFound();
+    return c.body(new Uint8Array(photo.data), 200, { "Content-Type": photo.type, "Cache-Control": "public, max-age=31536000, immutable" });
+  });
+
+  app.post("/api/:name", bodyLimit({ maxSize: 1_500_000 }), async (c) => {
     const name = c.req.param("name");
     c.header("Cache-Control", "no-store");
     // JSON only, and only from our own pages: other sites can't act as a signed-in barber.

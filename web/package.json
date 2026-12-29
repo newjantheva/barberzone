@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "concurrently -k -n api,web \"tsx watch server/index.ts\" \"vite\"",
-    "build": "vite build && esbuild server/index.ts server/seed.ts --bundle --platform=node --format=esm --packages=external --outdir=dist/server && cp server/schema.sql dist/server/",
+    "build": "vite build && esbuild server/index.ts server/seed.ts --bundle --platform=node --format=esm --packages=external --outdir=dist/server && cp -r server/schema.sql src/demo dist/server/",
     "start": "node dist/server/index.js",
     "seed": "tsx server/seed.ts",
     "preview:build": "vite build --mode preview",

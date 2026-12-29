@@ -1,9 +1,12 @@
 import { z } from "zod";
 import { HORIZON_DAYS, freeSlots } from "./availability";
+import { holidayName } from "./holidays";
+import { MAX_WORK_PHOTOS } from "./limits";
 import * as mails from "./mails";
+import { parsePhone } from "./phone";
 import { Taken, type Store } from "./store";
 import { MINUTE, addDays, at, dateOf, friendlyDate, timeOf, weekday } from "./time";
-import type { Booking, Chair, Hours, Service, Shop, User } from "./types";
+import type { Booking, Chair, Hours, Photo, Service, Shop, User } from "./types";
 
 // Every action in the app, with its input rules. The server exposes each one as
 // POST /api/<name>; the clickable demo calls them directly in the browser.
@@ -24,6 +27,8 @@ export type Context = {
   setSession: (token: string | null) => void;
   /** Hands a mail over. Must not throw: a booking stands even if the mail fails. */
   sendMail: (mail: Mail) => void;
+  /** Same promise as sendMail. Does nothing when no SMS provider is set up. */
+  sendSms: (phone: string, text: string) => void;
   hashPassword: (password: string) => Promise<string>;
   checkPassword: (password: string, hash: string) => Promise<boolean>;
   /** Where the site lives, for links in mails. */
@@ -41,7 +46,15 @@ const email = z.string().trim().toLowerCase().max(200).pipe(z.email("Skriv en gy
 const phone = z
   .string()
   .trim()
-  .regex(/^\+?[\d ]{8,20}$/, "Skriv et gyldigt telefonnummer med mindst 8 cifre.");
+  .max(30)
+  .transform((value, c) => {
+    const parsed = parsePhone(value);
+    if (parsed) return parsed;
+    c.addIssue("Skriv et telefonnummer med 8 cifre. Er det udenlandsk, så begynd med + og landekoden.");
+    return z.NEVER;
+  });
+const zip = z.string().trim().regex(/^\d{4}$/, "Skriv et postnummer med 4 cifre.");
+const picked = z.array(z.uuid()).min(1, "Vælg en klipning.").max(4, "Vælg højst fire ting på én gang.");
 const password = z.string().min(10, "Adgangskoden skal være på mindst 10 tegn.").max(200, "Adgangskoden er for lang.");
 const id = z.uuid("Vælg fra listen.");
 const date = z.iso.date("Vælg en dato.");
@@ -77,36 +90,32 @@ export const actions = {
       c.store.chairs(ids),
       c.store.bookings(ids, at(today, 0), at(addDays(today, 15), 0)),
     ]);
+    const [reviews, photos] = await Promise.all([c.store.reviews(ids), c.store.photos(ids)]);
     const list = shops.map((shop) => {
       const own = services.filter((s) => s.shopId === shop.id);
       const seats = chairs.filter((x) => x.shopId === shop.id);
       const shortest = Math.min(...own.map((s) => s.minutes));
-      let nextFree: number | null = null;
-      for (let d = 0; d < 14 && nextFree === null; d++) {
-        const starts = seats.flatMap((chair) =>
-          freeSlots({
-            hours: chair.hours,
-            date: addDays(today, d),
-            minutes: shortest,
-            busy: bookings.filter((b) => b.chairId === chair.id && b.status === "booked"),
-            now,
-          }),
-        );
-        if (starts.length) nextFree = Math.min(...starts);
-      }
+      const upcoming = firstFree(c, shop, seats, shortest, bookings);
+      const nextFree = upcoming[0] ?? null;
       // The day shown is the first with a free chair, so an evening visitor sees tomorrow.
       const day = nextFree === null ? today : dateOf(nextFree);
       return {
         slug: shop.slug,
         name: shop.name,
         address: shop.address,
+        zip: shop.zip,
         city: shop.city,
+        dropIn: shop.dropIn,
+        mobilepay: Boolean(shop.mobilepay),
+        cover: photos.find((p) => p.shopId === shop.id && p.kind === "cover")?.id ?? null,
+        rating: ratingOf(reviews.filter((r) => r.shopId === shop.id)),
         fromPrice: own.length ? Math.min(...own.map((s) => s.price)) : null,
         nextFree,
+        upcoming,
         date: day,
         // Only when a chair is busy, never by whom.
         chairs: seats.map((chair) => {
-          const hours = chair.hours[weekday(day)];
+          const hours = hoursOn(shop, chair, day)[weekday(day)];
           return {
             id: chair.id,
             name: chair.name,
@@ -123,22 +132,38 @@ export const actions = {
 
   getShop: open(z.object({ slug: z.string().max(100) }), async (c, i) => {
     const shop = await visibleShop(c, i.slug);
-    const [services, chairs] = await Promise.all([c.store.services([shop.id]), c.store.chairs([shop.id])]);
-    return { shop, services, chairs };
+    const today = dateOf(c.now());
+    const ids = [shop.id];
+    const [services, chairs, bookings, reviews, photos] = await Promise.all([
+      c.store.services(ids),
+      c.store.chairs(ids),
+      c.store.bookings(ids, at(today, 0), at(addDays(today, 15), 0)),
+      c.store.reviews(ids),
+      c.store.photos(ids),
+    ]);
+    const shortest = Math.min(...services.map((s) => s.minutes));
+    return {
+      shop,
+      services,
+      chairs: chairs.map((chair) => ({ ...chair, nextFree: firstFree(c, shop, [chair], shortest, bookings)[0] ?? null })),
+      photos,
+      rating: ratingOf(reviews),
+      reviews: reviews.slice(0, 30).map(({ id, name, rating, text, createdAt, chairId }) => ({ id, name, rating, text, createdAt, chairId })),
+    };
   }),
 
   /** Free start times for a cut, day by day. Without a chair: any chair will do. */
   getSlots: open(
-    z.object({ slug: z.string().max(100), serviceId: id, chairId: id.nullable(), from: date, days: z.number().int().min(1).max(14) }),
+    z.object({ slug: z.string().max(100), serviceIds: picked, chairId: id.nullable(), from: date, days: z.number().int().min(1).max(14) }),
     async (c, i) => {
       const shop = await visibleShop(c, i.slug);
-      const service = await findService(c, shop.id, i.serviceId);
+      const service = await findServices(c, shop.id, i.serviceIds);
       const seats = await findChairs(c, shop.id, i.chairId);
       const busy = await c.store.bookings([shop.id], at(i.from, 0), at(addDays(i.from, i.days), 0));
       return Array.from({ length: i.days }, (_, d) => {
         const day = addDays(i.from, d);
-        const starts = new Set(seats.flatMap((chair) => slotsFor(c, chair, day, service.minutes, busy)));
-        return { date: day, starts: [...starts].sort((a, b) => a - b) };
+        const starts = new Set(seats.flatMap((chair) => slotsFor(c, shop, chair, day, service.minutes, busy)));
+        return { date: day, starts: [...starts].sort((a, b) => a - b), closed: closedFor(shop, day) };
       });
     },
   ),
@@ -146,7 +171,7 @@ export const actions = {
   book: open(
     z.object({
       slug: z.string().max(100),
-      serviceId: id,
+      serviceIds: picked,
       chairId: id.nullable(),
       startsAt: z.number().int(),
       name: text("dit navn", 80),
@@ -156,20 +181,22 @@ export const actions = {
     }),
     async (c, i) => {
       const shop = await visibleShop(c, i.slug);
-      const service = await findService(c, shop.id, i.serviceId);
+      const service = await findServices(c, shop.id, i.serviceIds);
       const seats = await findChairs(c, shop.id, i.chairId);
       const day = dateOf(i.startsAt);
       const busy = await c.store.bookings([shop.id], at(day, 0), at(addDays(day, 1), 0));
       const load = (chair: Chair) => busy.filter((b) => b.chairId === chair.id).length;
       const free = seats
-        .filter((chair) => slotsFor(c, chair, day, service.minutes, busy).includes(i.startsAt))
+        .filter((chair) => slotsFor(c, shop, chair, day, service.minutes, busy).includes(i.startsAt))
         .sort((a, b) => load(a) - load(b));
 
       const token = randomToken();
       for (const chair of free) {
         const booking = newBooking(shop.id, chair.id, i.startsAt, i.startsAt + service.minutes * MINUTE, {
+          serviceIds: i.serviceIds,
           serviceName: service.name,
           price: service.price,
+          reminded: alreadySoon(c, i.startsAt),
           customerName: i.name,
           customerPhone: i.phone,
           customerEmail: i.email,
@@ -183,6 +210,7 @@ export const actions = {
           throw e;
         }
         c.sendMail(mails.confirmed(booking, shop, chair.name, `${c.siteUrl}/tid/${token}`));
+        await tellShop(c, "Ny tid", booking);
         return { token };
       }
       throw new ApiError("Tiden er lige blevet taget. Vælg en anden.", 409);
@@ -194,27 +222,88 @@ export const actions = {
     const shop = booking && (await c.store.shopById(booking.shopId));
     if (!booking || !shop) throw new ApiError("Vi kan ikke finde den tid. Tjek, at du har hele linket med.", 404);
     const chair = (await c.store.chairs([shop.id])).find((x) => x.id === booking.chairId);
+    const reviewed = (await c.store.reviews([shop.id])).some((r) => r.bookingId === booking.id);
     return {
       serviceName: booking.serviceName,
       price: booking.price,
       startsAt: booking.startsAt,
       endsAt: booking.endsAt,
       status: booking.status,
+      serviceIds: booking.serviceIds,
+      chairId: chair?.id ?? null,
       chairName: chair?.name ?? "",
       shop,
-      canCancel: booking.status === "booked" && booking.startsAt > c.now(),
+      canChange: canChange(c, shop, booking),
+      upcoming: booking.status === "booked" && booking.startsAt > c.now(),
+      canReview: booking.status === "booked" && booking.endsAt < c.now() && !reviewed,
+      reviewed,
     };
   }),
 
   cancelBooking: open(z.object({ token: z.string().max(100) }), async (c, i) => {
     const booking = await c.store.bookingByToken(await sha256(i.token));
-    if (!booking) throw new ApiError("Vi kan ikke finde den tid.", 404);
-    if (booking.startsAt <= c.now()) throw new ApiError("Tiden er allerede begyndt og kan ikke aflyses her.");
+    const shop = booking && (await c.store.shopById(booking.shopId));
+    if (!booking || !shop) throw new ApiError("Vi kan ikke finde den tid.", 404);
+    if (booking.status === "cancelled") return {};
+    if (!canChange(c, shop, booking)) throw new ApiError("Det er for sent at aflyse her. Ring til shoppen.");
     const done = await c.store.setStatus(booking.shopId, booking.id, "booked", "cancelled");
-    const shop = await c.store.shopById(booking.shopId);
-    if (done && shop) c.sendMail(mails.cancelledByCustomer(done, shop));
+    if (done) {
+      c.sendMail(mails.cancelledByCustomer(done, shop));
+      await tellShop(c, "Aflyst tid", done);
+    }
     return {};
   }),
+
+  /** Free times in the same chair for a booking that is to be moved. */
+  getMoveSlots: open(z.object({ token: z.string().max(100), from: date, days: z.number().int().min(1).max(14) }), async (c, i) => {
+    const { booking, shop, chair } = await movable(c, i.token);
+    const minutes = (booking.endsAt - booking.startsAt) / MINUTE;
+    const others = (await c.store.bookings([shop.id], at(i.from, 0), at(addDays(i.from, i.days), 0))).filter((b) => b.id !== booking.id);
+    return Array.from({ length: i.days }, (_, d) => {
+      const day = addDays(i.from, d);
+      const starts = slotsFor(c, shop, chair, day, minutes, others).filter((s) => s !== booking.startsAt);
+      return { date: day, starts, closed: closedFor(shop, day) };
+    });
+  }),
+
+  moveBooking: open(z.object({ token: z.string().max(100), startsAt: z.number().int() }), async (c, i) => {
+    const { booking, shop, chair } = await movable(c, i.token);
+    const day = dateOf(i.startsAt);
+    const length = booking.endsAt - booking.startsAt;
+    const others = (await c.store.bookings([shop.id], at(day, 0), at(addDays(day, 1), 0))).filter((b) => b.id !== booking.id);
+    const taken = new ApiError("Tiden er lige blevet taget. Vælg en anden.", 409);
+    if (!slotsFor(c, shop, chair, day, length / MINUTE, others).includes(i.startsAt)) throw taken;
+    try {
+      const done = await c.store.moveBooking(shop.id, booking.id, i.startsAt, i.startsAt + length, alreadySoon(c, i.startsAt));
+      if (!done) throw new ApiError("Tiden er aflyst og kan ikke flyttes.", 409);
+      c.sendMail(mails.moved(done, shop));
+      await tellShop(c, "Flyttet tid", done);
+    } catch (e) {
+      throw e instanceof Taken ? taken : e;
+    }
+    return {};
+  }),
+
+  /** Only someone who has been in the chair can review it. */
+  addReview: open(
+    z.object({ token: z.string().max(100), rating: z.number("Vælg antal stjerner.").int().min(1, "Vælg antal stjerner.").max(5), text: optional(500) }),
+    async (c, i) => {
+      const booking = await c.store.bookingByToken(await sha256(i.token));
+      if (!booking || booking.status !== "booked" || booking.endsAt > c.now()) throw new ApiError("Du kan anmelde, når du har været i stolen.");
+      const added = await c.store.addReview({
+        id: crypto.randomUUID(),
+        shopId: booking.shopId,
+        bookingId: booking.id,
+        chairId: booking.chairId,
+        name: booking.customerName.split(" ")[0]!,
+        rating: i.rating,
+        text: i.text,
+        createdAt: c.now(),
+      });
+      if (!added) throw new ApiError("Du har allerede anmeldt den her tid.");
+      return {};
+    },
+  ),
 
   // ---- Account ----
 
@@ -223,6 +312,7 @@ export const actions = {
       name: text("dit navn", 60),
       shopName: text("shoppens navn", 80),
       address: text("adressen", 120),
+      zip,
       city: text("byen", 60),
       phone,
       email,
@@ -235,8 +325,17 @@ export const actions = {
         name: i.shopName,
         description: "",
         address: i.address,
+        zip: i.zip,
         city: i.city,
         phone: i.phone,
+        cvr: "",
+        instagram: "",
+        mobilepay: "",
+        card: true,
+        cash: true,
+        dropIn: false,
+        closedHolidays: true,
+        cancelHours: 0,
         published: false,
       };
       const user: User = {
@@ -299,7 +398,8 @@ export const actions = {
 
   myShop: owner(none, async (c) => {
     const [services, chairs] = await Promise.all([c.store.services([c.shop.id]), c.store.chairs([c.shop.id])]);
-    return { shop: c.shop, email: c.user.email, services, chairs };
+    const photos = await c.store.photos([c.shop.id]);
+    return { shop: c.shop, email: c.user.email, services, chairs, photos };
   }),
 
   saveShop: owner(
@@ -307,8 +407,17 @@ export const actions = {
       name: text("shoppens navn", 80),
       description: optional(500),
       address: text("adressen", 120),
+      zip,
       city: text("byen", 60),
       phone,
+      cvr: z.string().transform((v) => v.replace(/\s/g, "")).pipe(z.string().regex(/^(\d{8})?$/, "Et CVR-nummer har 8 cifre.")),
+      instagram: z.string().trim().transform((v) => v.replace(/^@/, "")).pipe(z.string().regex(/^[\w.]{0,30}$/, "Skriv kun dit Instagram-navn, fx minbarber.")),
+      mobilepay: z.string().transform((v) => v.replace(/\s/g, "")).pipe(z.string().regex(/^(\d{4,8})?$/, "Skriv dit MobilePay-nummer med cifre.")),
+      card: z.boolean(),
+      cash: z.boolean(),
+      dropIn: z.boolean(),
+      closedHolidays: z.boolean(),
+      cancelHours: z.number().int().min(0).max(72),
     }),
     async (c, i) => {
       await c.store.updateShop({ ...c.shop, ...i });
@@ -362,11 +471,99 @@ export const actions = {
     return {};
   }),
 
+  addPhoto: owner(
+    z.object({ kind: z.enum(["cover", "work", "chair"]), chairId: id.nullable(), data: z.string().max(1_400_000, "Billedet er for stort.") }),
+    async (c, i) => {
+      const chairId = i.kind === "chair" ? (await findChairs(c, c.shop.id, i.chairId ?? ""))[0]!.id : null;
+      const bytes = fromBase64(i.data);
+      const type = imageType(bytes);
+      if (!type) throw new ApiError("Vælg et billede i JPG, PNG eller WebP.");
+      const same = (await c.store.photos([c.shop.id])).filter((p) => p.kind === i.kind && p.chairId === chairId);
+      if (i.kind === "work" && same.length >= MAX_WORK_PHOTOS) throw new ApiError(`Du kan vise ${MAX_WORK_PHOTOS} klip. Fjern et først.`);
+      const photo: Photo = { id: crypto.randomUUID(), shopId: c.shop.id, kind: i.kind, chairId };
+      await c.store.addPhoto(photo, bytes, type);
+      if (i.kind !== "work") for (const old of same) await c.store.removePhoto(c.shop.id, old.id);
+      return {};
+    },
+  ),
+
+  removePhoto: owner(z.object({ id }), async (c, i) => {
+    await c.store.removePhoto(c.shop.id, i.id);
+    return {};
+  }),
+
+  /** Everyone who has been, or is coming, in the last two years. The same phone number is the same person. */
+  getCustomers: owner(none, async (c) => {
+    const now = c.now();
+    const all = await c.store.bookings([c.shop.id], now - 730 * 1440 * MINUTE, now + (HORIZON_DAYS + 1) * 1440 * MINUTE);
+    const people = new Map<string, { name: string; phone: string; email: string; visits: number; noShows: number; spent: number; last: number | null; next: number | null }>();
+    for (const b of all) {
+      const key = b.customerPhone || b.customerEmail;
+      if (b.kind !== "booking" || !key) continue;
+      const p = people.get(key) ?? { name: "", phone: "", email: "", visits: 0, noShows: 0, spent: 0, last: null, next: null };
+      people.set(key, p);
+      p.name = b.customerName;
+      p.phone = b.customerPhone;
+      p.email = b.customerEmail || p.email;
+      if (b.status === "no_show") p.noShows++;
+      else if (b.startsAt > now) p.next ??= b.startsAt;
+      else {
+        p.visits++;
+        p.spent += b.price;
+        p.last = b.startsAt;
+      }
+    }
+    return [...people.values()].sort((a, b) => (b.last ?? b.next ?? 0) - (a.last ?? a.next ?? 0));
+  }),
+
+  /** The last 30 days against the 30 before. */
+  getStats: owner(none, async (c) => {
+    const now = c.now();
+    const today = dateOf(now);
+    const [chairs, all] = await Promise.all([
+      c.store.chairs([c.shop.id]),
+      c.store.bookings([c.shop.id], at(addDays(today, -59), 0), now),
+    ]);
+    const middle = at(addDays(today, -29), 0);
+    const sum = (list: Booking[]) => {
+      const cuts = list.filter((b) => b.kind === "booking");
+      const came = cuts.filter((b) => b.status === "booked");
+      return { revenue: came.reduce((n, b) => n + b.price, 0), customers: came.length, noShows: cuts.length - came.length };
+    };
+    const recent = all.filter((b) => b.startsAt >= middle);
+    const names = new Map<string, number>();
+    for (const b of recent) if (b.kind === "booking" && b.status === "booked") names.set(b.serviceName, (names.get(b.serviceName) ?? 0) + 1);
+
+    // How full the chairs were, weekday by weekday.
+    const open = Array<number>(7).fill(0);
+    const used = Array<number>(7).fill(0);
+    for (let d = 1; d < 30; d++) {
+      const day = addDays(today, -d);
+      for (const chair of chairs) {
+        const h = hoursOn(c.shop, chair, day)[weekday(day)];
+        if (h) open[weekday(day)]! += h.to - h.from;
+      }
+    }
+    for (const b of recent) {
+      const day = dateOf(b.startsAt);
+      if (day === today || !chairs.some((x) => x.id === b.chairId)) continue;
+      const minutes = (b.endsAt - b.startsAt) / MINUTE;
+      if (b.kind === "block") open[weekday(day)]! -= minutes;
+      else if (b.status === "booked") used[weekday(day)]! += minutes;
+    }
+    return {
+      recent: sum(recent),
+      before: sum(all.filter((b) => b.startsAt < middle)),
+      services: [...names].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 5),
+      weekdays: open.map((minutes, n) => (minutes > 0 ? Math.min(100, Math.round((used[n]! / minutes) * 100)) : null)),
+    };
+  }),
+
   getDay: owner(z.object({ date }), async (c, i) => c.store.bookings([c.shop.id], at(i.date, 0), at(addDays(i.date, 1), 0))),
 
   /** A walk-in or a phone booking. The barber may book outside opening hours. */
   addWalkIn: owner(
-    z.object({ chairId: id, serviceId: id, date, start: quarter, name: text("kundens navn", 80), phone: optional(20), note: optional(300) }),
+    z.object({ chairId: id, serviceId: id, date, start: quarter, name: text("kundens navn", 80), phone: z.union([z.literal(""), phone]).default(""), note: optional(300) }),
     async (c, i) => {
       await findChairs(c, c.shop.id, i.chairId);
       const service = await findService(c, c.shop.id, i.serviceId);
@@ -374,8 +571,10 @@ export const actions = {
       await addOrExplain(
         c,
         newBooking(c.shop.id, i.chairId, start, start + service.minutes * MINUTE, {
+          serviceIds: [service.id],
           serviceName: service.name,
           price: service.price,
+          reminded: !i.phone || alreadySoon(c, start),
           customerName: i.name,
           customerPhone: i.phone,
           note: i.note,
@@ -408,8 +607,9 @@ export const actions = {
         throw e;
       }
       if (!done) throw new ApiError("Tiden er blevet ændret i mellemtiden. Opdater siden.", 409);
-      if (i.to === "cancelled" && done.customerEmail && done.startsAt > c.now()) {
-        c.sendMail(mails.cancelledByShop(done, c.shop, `${c.siteUrl}/${c.shop.slug}`));
+      if (i.to === "cancelled" && done.kind === "booking" && done.startsAt > c.now()) {
+        if (done.customerEmail) c.sendMail(mails.cancelledByShop(done, c.shop, `${c.siteUrl}/${c.shop.slug}`));
+        if (done.customerPhone) c.sendSms(done.customerPhone, mails.cancelledSms(done, c.shop));
       }
       return {};
     },
@@ -433,7 +633,7 @@ export async function perform(name: string, context: Context, input: unknown): P
 // ---- Helpers ----
 
 /** Slugs that would collide with the app's own pages. */
-const RESERVED = new Set(["barber", "tid", "api", "assets", "privatliv"]);
+const RESERVED = new Set(["barber", "tid", "api", "assets", "foto", "privatliv"]);
 
 export function slugify(name: string): string {
   const slug = name
@@ -465,6 +665,18 @@ async function findService(c: Context, shopId: string, serviceId: string): Promi
   return service;
 }
 
+/** Several cuts in one visit: the time and the price are added up. */
+async function findServices(c: Context, shopId: string, ids: string[]) {
+  const all = await c.store.services([shopId]);
+  const chosen = [...new Set(ids)].map((x) => all.find((s) => s.id === x));
+  if (chosen.some((s) => !s)) throw new ApiError("En af klipningerne findes ikke længere. Vælg igen.", 404);
+  return {
+    name: chosen.map((s) => s!.name).join(" + "),
+    minutes: chosen.reduce((n, s) => n + s!.minutes, 0),
+    price: chosen.reduce((n, s) => n + s!.price, 0),
+  };
+}
+
 async function findChairs(c: Context, shopId: string, chairId: string | null): Promise<Chair[]> {
   const chairs = await c.store.chairs([shopId]);
   if (chairId === null) return chairs;
@@ -473,10 +685,49 @@ async function findChairs(c: Context, shopId: string, chairId: string | null): P
   return [chair];
 }
 
-function slotsFor(c: Context, chair: Chair, day: string, minutes: number, bookings: Booking[]): number[] {
+const closedFor = (shop: Shop, day: string) => (shop.closedHolidays ? holidayName(day) : null);
+
+const hoursOn = (shop: Shop, chair: Chair, day: string): Hours => (closedFor(shop, day) ? [] : chair.hours);
+
+/** Up to three start times on the first day with room, within two weeks. */
+function firstFree(c: Context, shop: Shop, chairs: Chair[], minutes: number, bookings: Booking[]): number[] {
+  const today = dateOf(c.now());
+  if (!Number.isFinite(minutes)) return [];
+  for (let d = 0; d < 14; d++) {
+    const starts = new Set(chairs.flatMap((chair) => slotsFor(c, shop, chair, addDays(today, d), minutes, bookings)));
+    if (starts.size) return [...starts].sort((a, b) => a - b).slice(0, 3);
+  }
+  return [];
+}
+
+function ratingOf(reviews: { rating: number }[]) {
+  if (!reviews.length) return null;
+  return { count: reviews.length, average: reviews.reduce((n, r) => n + r.rating, 0) / reviews.length };
+}
+
+const canChange = (c: Context, shop: Shop, b: Booking) =>
+  b.status === "booked" && b.startsAt - shop.cancelHours * 60 * MINUTE > c.now();
+
+/** A time within a day needs no reminder: the customer has just booked it. */
+const alreadySoon = (c: Context, startsAt: number) => startsAt <= c.now() + 1440 * MINUTE;
+
+async function movable(c: Context, token: string) {
+  const booking = await c.store.bookingByToken(await sha256(token));
+  const shop = booking && (await c.store.shopById(booking.shopId));
+  if (!booking || !shop) throw new ApiError("Vi kan ikke finde den tid.", 404);
+  if (!canChange(c, shop, booking)) throw new ApiError("Det er for sent at flytte tiden her. Ring til shoppen.");
+  return { booking, shop, chair: (await findChairs(c, shop.id, booking.chairId))[0]! };
+}
+
+async function tellShop(c: Context, what: Parameters<typeof mails.toShop>[1], booking: Booking) {
+  const to = await c.store.ownerEmail(booking.shopId);
+  if (to) c.sendMail(mails.toShop(to, what, booking, c.siteUrl));
+}
+
+function slotsFor(c: Context, shop: Shop, chair: Chair, day: string, minutes: number, bookings: Booking[]): number[] {
   if (day > addDays(dateOf(c.now()), HORIZON_DAYS)) return [];
   const busy = bookings.filter((b) => b.chairId === chair.id && b.status === "booked");
-  return freeSlots({ hours: chair.hours, date: day, minutes, busy, now: c.now() });
+  return freeSlots({ hours: hoursOn(shop, chair, day), date: day, minutes, busy, now: c.now() });
 }
 
 function newBooking(shopId: string, chairId: string, startsAt: number, endsAt: number, rest: Partial<Booking>): Booking {
@@ -487,6 +738,7 @@ function newBooking(shopId: string, chairId: string, startsAt: number, endsAt: n
     startsAt,
     endsAt,
     kind: "booking",
+    serviceIds: [],
     serviceName: "",
     price: 0,
     customerName: "",
@@ -494,6 +746,7 @@ function newBooking(shopId: string, chairId: string, startsAt: number, endsAt: n
     customerEmail: "",
     note: "",
     status: "booked",
+    reminded: true,
     ...rest,
   };
 }
@@ -522,4 +775,21 @@ function randomToken(): string {
 async function sha256(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function fromBase64(data: string): Uint8Array {
+  try {
+    return Uint8Array.from(atob(data), (x) => x.charCodeAt(0));
+  } catch {
+    throw new ApiError("Billedet kunne ikke læses. Prøv et andet.");
+  }
+}
+
+/** Goes by the content, never by what the sender calls it. */
+function imageType(b: Uint8Array): string | null {
+  const text = (from: number, to: number) => String.fromCharCode(...b.slice(from, to));
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (text(1, 4) === "PNG") return "image/png";
+  if (text(0, 4) === "RIFF" && text(8, 12) === "WEBP") return "image/webp";
+  return null;
 }

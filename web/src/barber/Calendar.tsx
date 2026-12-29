@@ -1,8 +1,10 @@
 import { type MouseEvent, useEffect, useState } from "react";
 import { MINUTE, addDays, clock, dateOf, friendlyDate, minutesOf, timeOf, weekday } from "../../shared/time";
 import type { Booking } from "../../shared/types";
+import { holidayName } from "../../shared/holidays";
+import { showPhone } from "../../shared/phone";
 import { api } from "../api";
-import { Area, Confirm, Dialog, ErrorText, Field, Form, Loading, Problem, Select, capital, duration, kr, quarters, useAction, useLoad, useTitle } from "../ui";
+import { Area, Avatar, Confirm, Dialog, ErrorText, Field, Form, Loading, Problem, Select, capital, duration, kr, quarters, useAction, useLoad, useTitle } from "../ui";
 import { useMine } from "./BarberLayout";
 
 const PX = 1.6; // per minute
@@ -10,7 +12,9 @@ type Draft = { chairId: string; start: number };
 
 export function Calendar() {
   useTitle("Kalender");
-  const { chairs, services } = useMine();
+  const { shop, chairs: all, services, photos } = useMine();
+  const [only, setOnly] = useState<string | null>(null);
+  const chairs = all.some((c) => c.id === only) ? all.filter((c) => c.id === only) : all;
   const [now, setNow] = useState(Date.now);
   const today = dateOf(now);
   const [date, setDate] = useState(today);
@@ -28,7 +32,9 @@ export function Calendar() {
   }, [reload]);
 
   const bookings = data?.date === date ? data.list : null;
-  const hours = chairs.flatMap((c) => c.hours[weekday(date)] ?? []);
+  const holiday = holidayName(date);
+  const shut = holiday !== null && shop.closedHolidays;
+  const hours = shut ? [] : chairs.flatMap((c) => c.hours[weekday(date)] ?? []);
   const first = Math.min(...hours.map((h) => h.from), ...(bookings ?? []).map((b) => minutesOf(b.startsAt)), 24 * 60 - 60);
   const last = Math.max(...hours.map((h) => h.to), ...(bookings ?? []).map((b) => minutesOf(b.startsAt) + (b.endsAt - b.startsAt) / MINUTE), 0);
   const from = hours.length || bookings?.length ? Math.floor(first / 60) * 60 : 9 * 60;
@@ -37,7 +43,8 @@ export function Calendar() {
   // Wall-clock minutes for placing things, so the grid holds when the clock changes.
   const place = (b: Booking) => ({ top: top(minutesOf(b.startsAt)), height: ((b.endsAt - b.startsAt) / MINUTE) * PX - 2 });
   const open = bookings?.find((b) => b.id === openId);
-  const count = bookings?.filter((b) => b.kind === "booking" && b.status === "booked").length ?? 0;
+  const cuts = bookings?.filter((b) => b.kind === "booking" && b.status === "booked" && chairs.some((c) => c.id === b.chairId)) ?? [];
+  const revenue = cuts.reduce((n, b) => n + b.price, 0);
 
   const pick = (chairId: string) => (e: MouseEvent<HTMLElement>) => {
     if (e.target !== e.currentTarget) return;
@@ -49,7 +56,7 @@ export function Calendar() {
     <>
       <div className="day-bar">
         <h2>{capital(friendlyDate(date, today))}</h2>
-        <p>{bookings && (count === 1 ? "1 tid" : `${count} tider`)}</p>
+        <p>{bookings && `${cuts.length === 1 ? "1 tid" : `${cuts.length} tider`}, ${kr(revenue)}`}{holiday && `. ${holiday}${shut ? ", lukket for booking" : ""}`}</p>
         <div className="actions">
           <button onClick={() => setDate(addDays(date, -1))}>Forrige</button>
           <button onClick={() => setDate(today)} disabled={date === today}>I dag</button>
@@ -60,6 +67,16 @@ export function Calendar() {
           </button>
         </div>
       </div>
+      {all.length > 1 && (
+        <div className="chips scroll" role="radiogroup" aria-label="Vis stole">
+          {[null, ...all].map((c) => (
+            <label key={c?.id ?? "alle"}>
+              <input type="radio" name="only" checked={(c?.id ?? null) === (chairs.length === all.length ? null : only)} onChange={() => setOnly(c?.id ?? null)} />
+              <span>{c && <Avatar name={c.name} photo={photos.find((p) => p.chairId === c.id)?.id} tone={all.indexOf(c)} />}{c?.name ?? "Alle stole"}</span>
+            </label>
+          ))}
+        </div>
+      )}
       {error && <Problem error={error} retry={reload} />}
       {!bookings && !error && <Loading />}
       {bookings && (
@@ -71,13 +88,13 @@ export function Calendar() {
               {Array.from({ length: (to - from) / 60 }, (_, n) => <span key={n} style={{ top: n * 60 * PX }}>{clock(from + n * 60)}</span>)}
             </div>
             {chairs.map((c) => {
-              const day = c.hours[weekday(date)];
+              const day = shut ? null : c.hours[weekday(date)];
               return (
                 <div key={c.id} className="column" style={{ height: top(to), backgroundSize: `100% ${60 * PX}px` }} onClick={pick(c.id)}>
                   {day && <div className="open" style={{ top: top(day.from), height: (day.to - day.from) * PX }} />}
                   {date === today && minutesOf(now) >= from && minutesOf(now) <= to && <div className="now" style={{ top: top(minutesOf(now)) }} />}
                   {bookings.filter((b) => b.chairId === c.id).map((b) => (
-                    <button key={b.id} className={`slot ${b.kind} ${b.status} ${b.endsAt - b.startsAt <= 15 * MINUTE ? "short" : ""}`} style={place(b)} onClick={() => setOpenId(b.id)}>
+                    <button key={b.id} className={`slot tone${all.indexOf(c) % 6} ${b.kind} ${b.status} ${b.endsAt - b.startsAt <= 15 * MINUTE ? "short" : ""}`} style={place(b)} onClick={() => setOpenId(b.id)}>
                       <span>{timeOf(b.startsAt)}</span>{" "}
                       <strong>{b.kind === "block" ? b.note || "Lukket" : b.customerName}</strong>
                       {b.kind === "booking" && <small>{b.status === "no_show" ? "Udeblev" : b.serviceName}</small>}
@@ -138,7 +155,7 @@ function AddDialog(p: { draft: Draft; date: string; canBook: boolean; onClose: (
               {services.map((s) => <option key={s.id} value={s.id}>{s.name}, {duration(s.minutes)}</option>)}
             </Select>
             <Field label="Kundens navn" name="name" required maxLength={80} autoComplete="off" />
-            <Field label="Telefon (valgfri)" name="phone" type="tel" maxLength={20} autoComplete="off" />
+            <Field label="Telefon (valgfri)" name="phone" type="tel" maxLength={20} autoComplete="off" hint="Så samler vi kundens besøg under Kunder." />
             <Area label="Note (valgfri)" name="note" maxLength={300} />
           </>
         ) : (
@@ -165,7 +182,7 @@ function Details({ booking: b, now, onClose, onDone }: { booking: Booking; now: 
       </p>
       {(b.customerPhone || b.customerEmail) && (
         <p>
-          {b.customerPhone && <a href={`tel:${b.customerPhone.replace(/ /g, "")}`}>{b.customerPhone}</a>}
+          {b.customerPhone && <a href={`tel:${b.customerPhone}`}>{showPhone(b.customerPhone)}</a>}
           {b.customerPhone && b.customerEmail && <br />}
           {b.customerEmail && <a href={`mailto:${b.customerEmail}`}>{b.customerEmail}</a>}
         </p>
@@ -183,7 +200,7 @@ function Details({ booking: b, now, onClose, onDone }: { booking: Booking; now: 
           b.status === "booked" && b.endsAt > now && (
             <Confirm
               label="Aflys tiden"
-              question={b.customerEmail ? "Kunden får en mail om, at tiden er aflyst." : "Kunden har ingen e-mail her, så giv selv besked."}
+              question={b.customerEmail ? "Kunden får besked om, at tiden er aflyst." : "Giv selv kunden besked. Der er ingen e-mail på tiden."}
               yes="Ja, aflys tiden"
               no="Behold tiden"
               onYes={() => change("cancelled")}

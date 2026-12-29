@@ -81,3 +81,43 @@ create table if not exists bookings (
   ) where (status = 'booked')
 );
 create index if not exists bookings_shop_time on bookings (shop_id, starts_at);
+
+-- Added after the first version.
+alter table shops
+  add column if not exists zip text not null default '',
+  add column if not exists cvr text not null default '',
+  add column if not exists instagram text not null default '',
+  add column if not exists mobilepay text not null default '',
+  add column if not exists card boolean not null default true,
+  add column if not exists cash boolean not null default true,
+  add column if not exists drop_in boolean not null default false,
+  add column if not exists closed_holidays boolean not null default true,
+  add column if not exists cancel_hours int not null default 0;
+
+alter table bookings
+  add column if not exists service_ids uuid[] not null default '{}',
+  add column if not exists reminded boolean not null default true;
+create index if not exists bookings_reminders on bookings (starts_at) where not reminded and status = 'booked';
+
+create table if not exists reviews (
+  id uuid primary key,
+  shop_id uuid not null references shops on delete cascade,
+  booking_id uuid not null unique references bookings on delete cascade,
+  chair_id uuid not null references chairs on delete cascade,
+  name text not null,
+  rating int not null check (rating between 1 and 5),
+  text text not null,
+  created_at timestamptz not null
+);
+create index if not exists reviews_shop on reviews (shop_id, created_at desc);
+
+create table if not exists photos (
+  id uuid primary key,
+  shop_id uuid not null references shops on delete cascade,
+  chair_id uuid references chairs on delete cascade,
+  kind text not null check (kind in ('cover', 'work', 'chair')),
+  type text not null,
+  data bytea not null,
+  created_at timestamptz not null default clock_timestamp()
+);
+create index if not exists photos_shop on photos (shop_id);

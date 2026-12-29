@@ -1,15 +1,23 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { Taken, type Store } from "../shared/store";
-import type { Booking, Chair, Service, Shop, User } from "../shared/types";
+import type { Booking, Chair, Photo, Review, Service, Shop, User } from "../shared/types";
 
-const SHOP = "id, slug, name, description, address, city, phone, published";
+// Field name in the app, column in the database.
+const SHOP_COLUMNS = {
+  id: "id", slug: "slug", name: "name", description: "description", address: "address", zip: "zip", city: "city",
+  phone: "phone", cvr: "cvr", instagram: "instagram", mobilepay: "mobilepay", card: "card", cash: "cash",
+  dropIn: "drop_in", closedHolidays: "closed_holidays", cancelHours: "cancel_hours", published: "published",
+} satisfies Record<keyof Shop, string>;
+const SHOP_FIELDS = Object.keys(SHOP_COLUMNS) as (keyof Shop)[];
+const SHOP = SHOP_FIELDS.map((f) => `${SHOP_COLUMNS[f]} as "${f}"`).join(", ");
+const shopValues = (s: Shop) => SHOP_FIELDS.map((f) => s[f]);
 const USER = 'id, shop_id as "shopId", email, password_hash as "passwordHash"';
 const SERVICE = 'id, shop_id as "shopId", name, description, minutes, price';
 const CHAIR = 'id, shop_id as "shopId", name, hours';
-const BOOKING = `id, shop_id as "shopId", chair_id as "chairId", kind, service_name as "serviceName", price,
+const BOOKING = `id, shop_id as "shopId", chair_id as "chairId", kind, service_ids as "serviceIds", service_name as "serviceName", price,
   (extract(epoch from starts_at) * 1000)::float8 as "startsAt", (extract(epoch from ends_at) * 1000)::float8 as "endsAt",
-  customer_name as "customerName", customer_phone as "customerPhone", customer_email as "customerEmail", note, status`;
+  customer_name as "customerName", customer_phone as "customerPhone", customer_email as "customerEmail", note, status, reminded`;
 
 const CONSTRAINTS: Record<string, "email" | "slug" | "time"> = {
   users_email_key: "email",
@@ -38,8 +46,8 @@ export function pgStore(pool: pg.Pool): Store {
       try {
         await client.query("begin");
         await client.query(
-          "insert into shops (id, slug, name, description, address, city, phone, published) values ($1,$2,$3,$4,$5,$6,$7,$8)",
-          [s.id, s.slug, s.name, s.description, s.address, s.city, s.phone, s.published],
+          `insert into shops (${Object.values(SHOP_COLUMNS).join(", ")}) values (${SHOP_FIELDS.map((_, n) => `$${n + 1}`).join(", ")})`,
+          shopValues(s),
         );
         await client.query("insert into users (id, shop_id, email, password_hash) values ($1,$2,$3,$4)", [u.id, u.shopId, u.email, u.passwordHash]);
         await client.query("insert into chairs (id, shop_id, name, hours) values ($1,$2,$3,$4)", [c.id, c.shopId, c.name, JSON.stringify(c.hours)]);
@@ -52,17 +60,20 @@ export function pgStore(pool: pg.Pool): Store {
       }
     },
     updateShop: (s) =>
-      run("update shops set name=$2, description=$3, address=$4, city=$5, phone=$6, published=$7 where id=$1", [
-        s.id, s.name, s.description, s.address, s.city, s.phone, s.published,
-      ]),
+      run(`update shops set ${SHOP_FIELDS.map((f, n) => `${SHOP_COLUMNS[f]}=$${n + 1}`).join(", ")} where id=$1`, shopValues(s)),
     shopById: (id) => one<Shop>(`select ${SHOP} from shops where id=$1`, [id]),
     shopBySlug: (slug) => one<Shop>(`select ${SHOP} from shops where slug=$1`, [slug]),
     publishedShops: (query) =>
       many<Shop>(
-        `select ${SHOP} from shops where published and strpos(lower(name || ' ' || address || ' ' || city), lower($1)) > 0 order by name limit 200`,
+        `select ${SHOP} from shops where published and strpos(lower(concat_ws(' ', name, address, zip, city,
+           (select string_agg(v.name, ' ') from services v where v.shop_id = shops.id and v.active))), lower($1)) > 0
+         order by name limit 200`,
         [query],
       ),
 
+    async ownerEmail(shopId) {
+      return (await one<{ email: string }>("select email from users where shop_id=$1 order by created_at limit 1", [shopId]))?.email ?? null;
+    },
     userByEmail: (email) => one<User>(`select ${USER} from users where email=$1`, [email]),
     setPassword: (id, hash) => run("update users set password_hash=$2 where id=$1", [id, hash]),
     async createSession(hash, userId, expiresAt) {
@@ -111,19 +122,58 @@ export function pgStore(pool: pg.Pool): Store {
     addBooking: (b, tokenHash) =>
       run(
         `insert into bookings (id, shop_id, chair_id, kind, service_name, price, starts_at, ends_at,
-           customer_name, customer_phone, customer_email, note, status, token_hash)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+           customer_name, customer_phone, customer_email, note, status, token_hash, service_ids, reminded)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
         [
           b.id, b.shopId, b.chairId, b.kind, b.serviceName, b.price, time(b.startsAt), time(b.endsAt),
-          b.customerName, b.customerPhone, b.customerEmail, b.note, b.status, tokenHash,
+          b.customerName, b.customerPhone, b.customerEmail, b.note, b.status, tokenHash, b.serviceIds, b.reminded,
         ],
       ).catch(translate),
     bookingByToken: (hash) => one<Booking>(`select ${BOOKING} from bookings where token_hash=$1`, [hash]),
     setStatus: (shopId, id, from, to) =>
       one<Booking>(`update bookings set status=$4 where shop_id=$1 and id=$2 and status=$3 returning ${BOOKING}`, [shopId, id, from, to]).catch(translate),
+    moveBooking: (shopId, id, startsAt, endsAt, reminded) =>
+      one<Booking>(
+        `update bookings set starts_at=$3, ends_at=$4, reminded=$5 where shop_id=$1 and id=$2 and status='booked' returning ${BOOKING}`,
+        [shopId, id, time(startsAt), time(endsAt), reminded],
+      ).catch(translate),
+    claimReminders: (now, until) =>
+      many<Booking>(
+        `update bookings set reminded=true where not reminded and status='booked' and starts_at > $1 and starts_at <= $2 returning ${BOOKING}`,
+        [time(now), time(until)],
+      ),
+    forgetCustomers: (before) =>
+      run(
+        `update bookings set customer_name='Slettet', customer_phone='', customer_email='', note=''
+         where kind='booking' and ends_at < $1 and customer_name <> 'Slettet'`,
+        [time(before)],
+      ),
     async hasUpcoming(chairId, now) {
       const sql = "select 1 from bookings where chair_id=$1 and kind='booking' and status='booked' and ends_at > $2 limit 1";
       return (await one(sql, [chairId, time(now)])) !== null;
     },
+
+    reviews: (ids) =>
+      many<Review>(
+        `select id, shop_id as "shopId", booking_id as "bookingId", chair_id as "chairId", name, rating, text,
+           (extract(epoch from created_at) * 1000)::float8 as "createdAt"
+         from reviews where shop_id = any($1) order by created_at desc`,
+        [ids],
+      ),
+    async addReview(r) {
+      const result = await pool.query(
+        `insert into reviews (id, shop_id, booking_id, chair_id, name, rating, text, created_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (booking_id) do nothing`,
+        [r.id, r.shopId, r.bookingId, r.chairId, r.name, r.rating, r.text, time(r.createdAt)],
+      );
+      return result.rowCount === 1;
+    },
+
+    photos: (ids) =>
+      many<Photo>('select id, shop_id as "shopId", kind, chair_id as "chairId" from photos where shop_id = any($1) order by created_at', [ids]),
+    addPhoto: (p, data, type) =>
+      run("insert into photos (id, shop_id, chair_id, kind, type, data) values ($1,$2,$3,$4,$5,$6)", [p.id, p.shopId, p.chairId, p.kind, type, Buffer.from(data)]),
+    removePhoto: (shopId, id) => run("delete from photos where shop_id=$1 and id=$2", [shopId, id]),
+    photoData: (id) => one<{ data: Uint8Array; type: string }>("select data, type from photos where id=$1", [id]),
   };
 }

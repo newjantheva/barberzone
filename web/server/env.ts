@@ -11,5 +11,10 @@ export const env = {
   siteUrl: (e.SITE_URL ?? "http://localhost:5173").replace(/\/+$/, ""),
   smtpUrl: e.SMTP_URL ?? "",
   mailFrom: e.MAIL_FROM ?? "BarberZone <no-reply@localhost>",
+  /** API key from gatewayapi.com. Empty: no SMS. */
+  smsToken: e.GATEWAYAPI_TOKEN ?? "",
+  smsUrl: e.GATEWAYAPI_URL ?? "https://messaging.gatewayapi.com",
+  /** How long customers' names and contact details are kept after a visit. 0 keeps them. */
+  keepMonths: Number(e.KEEP_CUSTOMERS_MONTHS ?? 24),
   trustProxy: e.TRUST_PROXY === "true",
 };

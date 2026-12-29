@@ -4,10 +4,12 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import nodemailer from "nodemailer";
 import pg from "pg";
 import type { Mail } from "../shared/api";
+import { runJobs } from "../shared/jobs";
 import { createApp } from "./app";
 import { env } from "./env";
 import { checkPassword, hashPassword } from "./password";
 import { migrate, pgStore } from "./pgStore";
+import { smsSender } from "./sms";
 
 const pool = new pg.Pool({ connectionString: env.databaseUrl });
 pool.on("error", (e) => console.error("Database connection lost", e));
@@ -16,17 +18,26 @@ await migrate(pool);
 const smtp = env.smtpUrl ? nodemailer.createTransport(env.smtpUrl) : null;
 if (!smtp) console.warn("SMTP_URL is not set: no mails will be sent.");
 
-const app = createApp({
+const messages = {
   store: pgStore(pool),
   now: Date.now,
+  sendMail: (mail: Mail) => {
+    smtp?.sendMail({ ...mail, from: env.mailFrom }).catch((e: unknown) => console.error("A mail could not be sent", e));
+  },
+  sendSms: smsSender(env.smsToken, env.smsUrl),
+};
+
+const app = createApp({
+  ...messages,
   hashPassword,
   checkPassword,
   siteUrl: env.siteUrl,
   trustProxy: env.trustProxy,
-  sendMail: (mail: Mail) => {
-    smtp?.sendMail({ ...mail, from: env.mailFrom }).catch((e: unknown) => console.error(`Mail failed: ${mail.subject}`, e));
-  },
 });
+
+const jobs = () => runJobs(messages, env.keepMonths).catch((e: unknown) => console.error("Reminders failed", e));
+void jobs();
+const timer = setInterval(jobs, 5 * 60_000);
 
 // In development Vite serves the pages; in production we do.
 if (existsSync("dist/web/index.html")) {
@@ -42,5 +53,8 @@ if (existsSync("dist/web/index.html")) {
 const server = serve({ fetch: app.fetch, port: env.port }, (i) => console.log(`BarberZone: ${env.siteUrl} (port ${i.port})`));
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => server.close(() => void pool.end().then(() => process.exit(0))));
+  process.on(signal, () => {
+    clearInterval(timer);
+    server.close(() => void pool.end().then(() => process.exit(0)));
+  });
 }

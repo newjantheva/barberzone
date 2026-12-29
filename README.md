@@ -30,17 +30,25 @@ npm run dev                                        # http://localhost:5173
 
 ## Hvad den kan
 
-**Kunder** (uden konto): søger på by eller shop, ser hver stols ledige tid, vælger klipning, stol og tid, får en
-bekræftelse på mail og kan aflyse med et link.
+**Kunder** (uden konto)
 
-**Barbere**: opretter shop, lægger klipninger ind med pris og varighed, giver hver stol sine arbejdstider, ser dagen i
-en kalender, skriver drop-in-kunder ind, lukker tid til fx frokost, aflyser og markerer udeblevne.
+- Søger på by, postnummer, shop eller klipning, og ser hver stols ledige tider.
+- Vælger en eller flere klipninger, barber og tid.
+- Får bekræftelse på mail og påmindelse dagen før, på mail og sms.
+- Flytter, aflyser og booker det samme igen med et link. Kan anmelde, når de har været der.
+
+**Barbere**
+
+- Kalender med drop-in-kunder, lukket tid, udeblevne og dagens omsætning.
+- Kundekartotek og tal for de sidste 30 dage.
+- Klipninger, stole, arbejdstider og egne billeder.
+- MobilePay-nummer, CVR, afbudsfrist og automatisk lukket på danske helligdage.
 
 ## Sådan hænger koden sammen
 
 | Mappe | Indhold |
 | --- | --- |
-| `web/shared` | Alle handlinger og regler (`api.ts`), ledige tider, dansk tid, mails |
+| `web/shared` | Alle handlinger og regler (`api.ts`), ledige tider, dansk tid og helligdage, mails, påmindelser (`jobs.ts`) |
 | `web/server` | HTTP, PostgreSQL (`schema.sql`, `pgStore.ts`), adgangskoder |
 | `web/src` | Siderne i React |
 
@@ -58,5 +66,6 @@ npm run preview:build                              # én HTML-fil med demodata, 
 ## Før den går live
 
 - Sæt `SITE_URL` til din https-adresse, og angiv `DATABASE_URL`, `SMTP_URL` og `MAIL_FROM`. Se `.env.example`.
-- Skriv en privatlivspolitik, og beslut, hvor længe kundernes oplysninger skal gemmes. Appen sletter dem ikke selv.
+- Skriv en privatlivspolitik. Kundernes navne og kontaktoplysninger fjernes 24 måneder efter besøget (`KEEP_CUSTOMERS_MONTHS`).
+- Vil du sende sms, så opret en konto hos GatewayAPI, og sæt `GATEWAYAPI_TOKEN`. Hver besked koster penge.
 - Sæt backup op på databasen.

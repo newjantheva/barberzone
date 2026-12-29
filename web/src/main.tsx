@@ -8,8 +8,10 @@ import { LogIn, NewPassword, ResetPassword, SignUp } from "./barber/Account";
 import { BarberLayout } from "./barber/BarberLayout";
 import { Calendar } from "./barber/Calendar";
 import { Chairs } from "./barber/Chairs";
+import { Customers } from "./barber/Customers";
 import { Services } from "./barber/Services";
 import { Settings } from "./barber/Settings";
+import { Stats } from "./barber/Stats";
 import { BookingPage } from "./pages/BookingPage";
 import { Home } from "./pages/Home";
 import { ShopPage } from "./pages/ShopPage";
@@ -22,7 +24,7 @@ function Layout() {
   }, [pathname]);
   return (
     <>
-      {isDemo && <p className="demo">Demo med opdigtede shops. Intet bliver gemt eller sendt.</p>}
+      {isDemo && <p className="demo">Demo med opdigtede shops og anmeldelser. Intet bliver gemt eller sendt.</p>}
       <header className="top">
         <Link to="/" className="brand">BarberZone</Link>
         <nav>
@@ -62,6 +64,8 @@ createRoot(document.getElementById("root")!).render(
           <Route path="barber/ny-adgangskode/:token" element={<NewPassword />} />
           <Route path="barber" element={<BarberLayout />}>
             <Route index element={<Calendar />} />
+            <Route path="kunder" element={<Customers />} />
+            <Route path="tal" element={<Stats />} />
             <Route path="klipninger" element={<Services />} />
             <Route path="stole" element={<Chairs />} />
             <Route path="shop" element={<Settings />} />
