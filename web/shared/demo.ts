@@ -104,9 +104,9 @@ export async function addDemoData(
 
   for (const s of SHOPS) {
     let session: string | null = null;
-    const call = <T>(name: string, input: unknown) =>
-      perform(name, { ...base, session, setSession: (t) => (session = t), sendMail: () => {}, sendSms: () => {} }, input) as Promise<T>;
-    type Mine = { shop: { id: string }; services: { id: string }[]; chairs: { id: string; hours: Hours }[] };
+    const call = <T>(name: string, input: unknown, minutesAgo = 0) =>
+      perform(name, { ...base, now: () => base.now() - minutesAgo * 60_000, session, setSession: (t) => (session = t), sendMail: () => {}, sendSms: () => {} }, input) as Promise<T>;
+    type Mine = { shop: { id: string; slug: string }; services: { id: string }[]; chairs: { id: string; hours: Hours }[] };
 
     const place = { address: s.address, zip: s.zip, city: s.city, phone: "00 00 00 00" };
     await call("signUp", { ...s.login, ...place, name: s.chairs[0]!.name, shopName: s.name });
@@ -136,6 +136,17 @@ export async function addDemoData(
           // Overlaps are refused, just as for a real booking; skip those.
           await call("addWalkIn", { chairId: chair.id, serviceId, date, start, name: NAMES[who], phone: `000000${10 + who}` }).catch(() => {});
         }
+      }
+    }
+
+    // A few customers who booked online lately.
+    for (const [n, minutesAgo] of [1500, 380, 95, 12].entries()) {
+      const serviceIds = [services[n % services.length]!.id];
+      const days = await call<{ starts: number[] }[]>("getSlots", { slug: shop.slug, serviceIds, chairId: null, from: addDays(today, 1), days: 14 });
+      const starts = days.filter((d) => d.starts.length)[n % 3]?.starts ?? [];
+      const name = NAMES[random(NAMES.length)]!;
+      if (starts.length) {
+        await call("book", { slug: shop.slug, serviceIds, chairId: null, startsAt: starts[random(starts.length)], name, phone: `000001${10 + n}`, email: "kunde@example.com" }, minutesAgo);
       }
     }
 

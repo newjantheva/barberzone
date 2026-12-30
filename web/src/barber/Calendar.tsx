@@ -1,4 +1,5 @@
 import { type MouseEvent, useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 import { MINUTE, addDays, clock, dateOf, friendlyDate, minutesOf, timeOf, weekday } from "../../shared/time";
 import type { Booking } from "../../shared/types";
 import { holidayName } from "../../shared/holidays";
@@ -13,13 +14,21 @@ type Draft = { chairId: string; start: number };
 export function Calendar() {
   useTitle("Kalender");
   const { shop, chairs: all, services, photos } = useMine();
+  // The start page links to a day, a booking or a gap to fill. Used once, then cleared.
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    if (params.size) setParams({}, { replace: true });
+  }, [params, setParams]);
   const [only, setOnly] = useState<string | null>(null);
   const chairs = all.some((c) => c.id === only) ? all.filter((c) => c.id === only) : all;
   const [now, setNow] = useState(Date.now);
   const today = dateOf(now);
-  const [date, setDate] = useState(today);
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [date, setDate] = useState(() => (/^\d{4}-\d\d-\d\d$/.test(params.get("dato") ?? "") ? params.get("dato")! : today));
+  const [draft, setDraft] = useState<Draft | null>(() => {
+    const chair = all.find((c) => c.id === params.get("stol"));
+    return chair ? { chairId: chair.id, start: Math.min(Number(params.get("start")) || 0, 1425) } : null;
+  });
+  const [openId, setOpenId] = useState<string | null>(params.get("tid"));
   const { data, error, reload } = useLoad(async () => ({ date, list: await api.getDay({ date }) }), date);
 
   // New bookings turn up by themselves.

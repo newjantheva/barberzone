@@ -101,5 +101,5 @@ export const toShop = (to: string, what: "Ny tid" | "Flyttet tid" | "Aflyst tid"
   subject: `${what}: ${b.customerName}, ${when(b)}`,
   text: `${customer(b)}${b.note ? `\n\nBesked: ${b.note}` : ""}
 
-Se kalenderen: ${siteUrl}/barber`,
+Se kalenderen: ${siteUrl}/barber/kalender`,
 });

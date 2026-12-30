@@ -317,3 +317,27 @@ dialog::backdrop { background: #000b; }
   .day-bar .actions { width: 100%; gap: 0.5rem; }
   .day-bar .actions > * { flex: 1 1 auto; padding-inline: 0.75rem; }
 }
+
+/* Start page */
+.board { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 0.625rem; }
+.board li { display: flex; gap: 1rem; padding: 1.125rem; border-radius: var(--round); background: var(--card); }
+.board h3 { margin-bottom: 0.3rem; }
+.board .avatar { width: 3.5rem; height: 3.5rem; }
+.free-now { color: var(--blue); font-weight: 650; }
+.gaps { display: grid; gap: 0.75rem; }
+.gaps li { display: grid; grid-template-columns: 5rem 1fr; align-items: center; gap: 0.5rem; }
+.gaps li > span { display: flex; align-items: center; gap: 0.5rem; font-weight: 650; }
+.gaps li > div { display: flex; gap: 0.5rem; overflow-x: auto; padding: 4px; }
+.gaps .button { flex: none; padding-inline: 0.8rem; }
+.pairs { grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); }
+@media (max-width: 34rem) {
+  .three { grid-template-columns: 1fr 1fr; }
+  .three > :last-child { grid-column: 1 / -1; }
+}
+.dot { width: 0.625rem; height: 0.625rem; border-radius: 50%; background: var(--tone); flex: none; }
+.week li { grid-template-columns: 4rem 1fr 4.5rem; }
+.week a { color: inherit; padding-block: 0.25rem; }
+.feed { display: grid; gap: 0.5rem; }
+.feed li { display: flex; align-items: center; gap: 0.875rem; padding: 0.875rem 1rem; border-radius: var(--round); background: var(--card); }
+.feed li > span:not(.avatar) { flex: 1; display: grid; gap: 0.15rem; justify-items: start; }
+.feed li > small { align-self: start; white-space: nowrap; }

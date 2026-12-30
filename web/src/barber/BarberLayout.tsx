@@ -22,7 +22,8 @@ export function BarberLayout() {
         }}>Log ud</button>
       </div>
       <nav className="tabs">
-        <NavLink to="/barber" end><Icon name="calendar" />Kalender</NavLink>
+        <NavLink to="/barber" end><Icon name="home" />Overblik</NavLink>
+        <NavLink to="/barber/kalender"><Icon name="calendar" />Kalender</NavLink>
         <NavLink to="/barber/kunder"><Icon name="user" />Kunder</NavLink>
         <NavLink to="/barber/tal"><Icon name="chart" />Tal</NavLink>
         <NavLink to="/barber/klipninger"><Icon name="scissors" />Klipninger</NavLink>

@@ -9,6 +9,7 @@ import { BarberLayout } from "./barber/BarberLayout";
 import { Calendar } from "./barber/Calendar";
 import { Chairs } from "./barber/Chairs";
 import { Customers } from "./barber/Customers";
+import { Overview } from "./barber/Overview";
 import { Services } from "./barber/Services";
 import { Settings } from "./barber/Settings";
 import { Stats } from "./barber/Stats";
@@ -63,7 +64,8 @@ createRoot(document.getElementById("root")!).render(
           <Route path="barber/glemt" element={<ResetPassword />} />
           <Route path="barber/ny-adgangskode/:token" element={<NewPassword />} />
           <Route path="barber" element={<BarberLayout />}>
-            <Route index element={<Calendar />} />
+            <Route index element={<Overview />} />
+            <Route path="kalender" element={<Calendar />} />
             <Route path="kunder" element={<Customers />} />
             <Route path="tal" element={<Stats />} />
             <Route path="klipninger" element={<Services />} />

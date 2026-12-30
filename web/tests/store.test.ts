@@ -213,6 +213,29 @@ function suite(makeStore: () => Promise<Store>) {
     expect(await barber.getStats({})).toMatchObject({ recent: { revenue: 400, customers: 2, noShows: 1 }, services: [{ name: "Klip", count: 2 }] });
   });
 
+  it("gives the barber the day at a glance", async () => {
+    const { barber, slug, serviceId, chairs } = await openShop();
+    const chairId = chairs[0]!.id;
+    const walkIn = (start: number, name: string) => barber.addWalkIn({ chairId, serviceId, date: MONDAY, start, name });
+    await walkIn(540, "Første");
+    await walkIn(600, "Nu");
+    await walkIn(660, "Snart");
+    await barber.blockTime({ chairId, date: MONDAY, start: 720, end: 750 });
+    await visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt: at(addDays(MONDAY, 1), 600), ...guest });
+    now = at(MONDAY, 607);
+    const view = await barber.getOverview({});
+    expect(view).toMatchObject({
+      closed: null,
+      day: { count: 3, done: 1, expected: 600, earned: 200, noShows: 0 },
+      chairs: [{ current: { customerName: "Nu" }, next: { customerName: "Snart" } }],
+      recent: [{ customerName: "Kunde" }],
+    });
+    expect(view.chairs[0]!.gaps).toEqual([[630, 660], [690, 720], [750, 1020]].map(([a, b]) => ({ startsAt: at(MONDAY, a!), endsAt: at(MONDAY, b!) })));
+    expect(view.week[0]).toMatchObject({ count: 3, percent: 20 }); // 90 of 450 minutes
+    expect(view.week[1]!.count).toBe(1);
+    expect(view.week[5]!.percent).toBeNull();
+  });
+
   it("stores real pictures only, and one cover", async () => {
     const { barber, slug } = await openShop();
     const jpeg = btoa(String.fromCharCode(0xff, 0xd8, 0xff, 1, 2));

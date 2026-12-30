@@ -39,6 +39,7 @@ npm run dev                                        # http://localhost:5173
 
 **Barbere**
 
+- Overblik som startside: hvem der sidder i stolen, ledige huller i dag, ugen, nye bookinger og anmeldelser.
 - Kalender med drop-in-kunder, lukket tid, udeblevne og dagens omsætning.
 - Kundekartotek og tal for de sidste 30 dage.
 - Klipninger, stole, arbejdstider og egne billeder.

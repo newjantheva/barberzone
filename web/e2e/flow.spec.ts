@@ -54,6 +54,12 @@ test("a barber opens a shop, a customer books and cancels", async ({ page, brows
   const moved = await customer.locator(".ticket .big").innerText();
   await noSidewaysScroll(customer);
 
+  // The barber's start page shows it
+  await page.getByRole("link", { name: "Overblik" }).click();
+  await page.reload();
+  await expect(page.locator(".feed").getByRole("link", { name: "Kunde Kundesen" })).toBeVisible();
+  await noSidewaysScroll(page);
+
   // The barber sees it on the first open day
   await page.getByRole("link", { name: "Kalender" }).click();
   const booked = page.locator(".slot", { hasText: "Kunde Kundesen" });

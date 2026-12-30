@@ -17,7 +17,8 @@ const SERVICE = 'id, shop_id as "shopId", name, description, minutes, price';
 const CHAIR = 'id, shop_id as "shopId", name, hours';
 const BOOKING = `id, shop_id as "shopId", chair_id as "chairId", kind, service_ids as "serviceIds", service_name as "serviceName", price,
   (extract(epoch from starts_at) * 1000)::float8 as "startsAt", (extract(epoch from ends_at) * 1000)::float8 as "endsAt",
-  customer_name as "customerName", customer_phone as "customerPhone", customer_email as "customerEmail", note, status, reminded`;
+  customer_name as "customerName", customer_phone as "customerPhone", customer_email as "customerEmail", note, status, reminded,
+  (extract(epoch from created_at) * 1000)::float8 as "createdAt"`;
 
 const CONSTRAINTS: Record<string, "email" | "slug" | "time"> = {
   users_email_key: "email",
@@ -122,11 +123,11 @@ export function pgStore(pool: pg.Pool): Store {
     addBooking: (b, tokenHash) =>
       run(
         `insert into bookings (id, shop_id, chair_id, kind, service_name, price, starts_at, ends_at,
-           customer_name, customer_phone, customer_email, note, status, token_hash, service_ids, reminded)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+           customer_name, customer_phone, customer_email, note, status, token_hash, service_ids, reminded, created_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
         [
           b.id, b.shopId, b.chairId, b.kind, b.serviceName, b.price, time(b.startsAt), time(b.endsAt),
-          b.customerName, b.customerPhone, b.customerEmail, b.note, b.status, tokenHash, b.serviceIds, b.reminded,
+          b.customerName, b.customerPhone, b.customerEmail, b.note, b.status, tokenHash, b.serviceIds, b.reminded, time(b.createdAt),
         ],
       ).catch(translate),
     bookingByToken: (hash) => one<Booking>(`select ${BOOKING} from bookings where token_hash=$1`, [hash]),

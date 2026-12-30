@@ -55,6 +55,7 @@ export type Booking = {
   status: BookingStatus;
   /** True when the customer has had, or doesn't need, a reminder. */
   reminded: boolean;
+  createdAt: number;
 };
 
 export type Review = {

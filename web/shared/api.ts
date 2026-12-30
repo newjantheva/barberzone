@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HORIZON_DAYS, freeSlots } from "./availability";
+import { HORIZON_DAYS, freeSlots, gapsIn } from "./availability";
 import { holidayName } from "./holidays";
 import { MAX_WORK_PHOTOS } from "./limits";
 import * as mails from "./mails";
@@ -192,7 +192,7 @@ export const actions = {
 
       const token = randomToken();
       for (const chair of free) {
-        const booking = newBooking(shop.id, chair.id, i.startsAt, i.startsAt + service.minutes * MINUTE, {
+        const booking = newBooking(c, shop.id, chair.id, i.startsAt, i.startsAt + service.minutes * MINUTE, {
           serviceIds: i.serviceIds,
           serviceName: service.name,
           price: service.price,
@@ -516,6 +516,66 @@ export const actions = {
     return [...people.values()].sort((a, b) => (b.last ?? b.next ?? 0) - (a.last ?? a.next ?? 0));
   }),
 
+  /** The barber's start page: who is in the chair, what is left of today, and what is new. */
+  getOverview: owner(none, async (c) => {
+    const now = c.now();
+    const today = dateOf(now);
+    const [chairs, all, reviews] = await Promise.all([
+      c.store.chairs([c.shop.id]),
+      c.store.bookings([c.shop.id], at(today, 0), at(addDays(today, HORIZON_DAYS + 1), 0)),
+      c.store.reviews([c.shop.id]),
+    ]);
+    const active = all.filter((b) => b.status === "booked" && chairs.some((x) => x.id === b.chairId));
+    const cutsOn = (day: string) => active.filter((b) => b.kind === "booking" && dateOf(b.startsAt) === day);
+    const mine = cutsOn(today);
+    const done = mine.filter((b) => b.endsAt <= now);
+    const total = (list: Booking[]) => list.reduce((n, b) => n + b.price, 0);
+    return {
+      closed: closedFor(c.shop, today),
+      chairs: chairs.map((chair) => {
+        const own = active.filter((b) => b.chairId === chair.id && dateOf(b.startsAt) === today);
+        const h = hoursOn(c.shop, chair, today)[weekday(today)];
+        const open = h ? { startsAt: at(today, h.from), endsAt: at(today, h.to) } : null;
+        return {
+          id: chair.id,
+          open,
+          current: own.find((b) => b.startsAt <= now && b.endsAt > now) ?? null,
+          next: own.find((b) => b.kind === "booking" && b.startsAt > now) ?? null,
+          gaps: open ? gapsIn(open, own, now) : [],
+        };
+      }),
+      day: {
+        count: mine.length,
+        done: done.length,
+        expected: total(mine),
+        earned: total(done),
+        noShows: all.filter((b) => b.status === "no_show" && dateOf(b.startsAt) === today).length,
+      },
+      week: Array.from({ length: 7 }, (_, d) => {
+        const date = addDays(today, d);
+        const minutes = (kind: Booking["kind"]) =>
+          active.filter((b) => b.kind === kind && dateOf(b.startsAt) === date).reduce((n, b) => n + (b.endsAt - b.startsAt) / MINUTE, 0);
+        const open = chairs.reduce((n, chair) => {
+          const h = hoursOn(c.shop, chair, date)[weekday(date)];
+          return n + (h ? h.to - h.from : 0);
+        }, 0);
+        const room = open - minutes("block");
+        return {
+          date,
+          count: cutsOn(date).length,
+          percent: open ? (room > 0 ? Math.min(100, Math.round((minutes("booking") / room) * 100)) : 100) : null,
+          closed: closedFor(c.shop, date),
+        };
+      }),
+      // Only online bookings leave an e-mail; the barber knows the walk-ins.
+      recent: active
+        .filter((b) => b.customerEmail && b.createdAt > now - 7 * 1440 * MINUTE)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 5),
+      reviews: reviews.slice(0, 3),
+    };
+  }),
+
   /** The last 30 days against the 30 before. */
   getStats: owner(none, async (c) => {
     const now = c.now();
@@ -570,7 +630,7 @@ export const actions = {
       const start = at(i.date, i.start);
       await addOrExplain(
         c,
-        newBooking(c.shop.id, i.chairId, start, start + service.minutes * MINUTE, {
+        newBooking(c, c.shop.id, i.chairId, start, start + service.minutes * MINUTE, {
           serviceIds: [service.id],
           serviceName: service.name,
           price: service.price,
@@ -591,7 +651,7 @@ export const actions = {
       .refine((b) => b.start < b.end, { message: "Slut skal ligge efter start.", path: ["end"] }),
     async (c, i) => {
       await findChairs(c, c.shop.id, i.chairId);
-      await addOrExplain(c, newBooking(c.shop.id, i.chairId, at(i.date, i.start), at(i.date, i.end), { kind: "block", note: i.note }));
+      await addOrExplain(c, newBooking(c, c.shop.id, i.chairId, at(i.date, i.start), at(i.date, i.end), { kind: "block", note: i.note }));
       return {};
     },
   ),
@@ -730,7 +790,7 @@ function slotsFor(c: Context, shop: Shop, chair: Chair, day: string, minutes: nu
   return freeSlots({ hours: hoursOn(shop, chair, day), date: day, minutes, busy, now: c.now() });
 }
 
-function newBooking(shopId: string, chairId: string, startsAt: number, endsAt: number, rest: Partial<Booking>): Booking {
+function newBooking(c: Context, shopId: string, chairId: string, startsAt: number, endsAt: number, rest: Partial<Booking>): Booking {
   return {
     id: crypto.randomUUID(),
     shopId,
@@ -747,6 +807,7 @@ function newBooking(shopId: string, chairId: string, startsAt: number, endsAt: n
     note: "",
     status: "booked",
     reminded: true,
+    createdAt: c.now(),
     ...rest,
   };
 }

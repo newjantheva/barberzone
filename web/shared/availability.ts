@@ -27,3 +27,19 @@ export function freeSlots(o: {
   }
   return slots;
 }
+
+/** What is left of the opening hours between the bookings, from the next quarter on. */
+export function gapsIn(open: Interval, busy: Interval[], now: number): Interval[] {
+  const step = STEP * MINUTE;
+  let start = Math.max(open.startsAt, Math.ceil(now / step) * step);
+  const gaps: Interval[] = [];
+  const add = (end: number) => {
+    if (end - start >= step) gaps.push({ startsAt: start, endsAt: end });
+  };
+  for (const b of [...busy].sort((x, y) => x.startsAt - y.startsAt)) {
+    add(Math.min(b.startsAt, open.endsAt));
+    start = Math.max(start, b.endsAt);
+  }
+  add(open.endsAt);
+  return gaps;
+}
