@@ -1,5 +1,5 @@
 import { Taken, type Store } from "./store";
-import type { Booking, Chair, Photo, Review, Service, Shop, User } from "./types";
+import type { Booking, Chair, GoogleLink, Photo, Review, Service, Shop, User } from "./types";
 
 export function memoryStore(): Store {
   const shops = new Map<string, Shop>();
@@ -11,6 +11,7 @@ export function memoryStore(): Store {
   const bookings = new Map<string, Booking>();
   const tokens = new Map<string, string>();
   const reviews = new Map<string, Review>();
+  const googleLinks = new Map<string, GoogleLink>();
   const photos = new Map<string, Photo & { data: Uint8Array; type: string }>();
 
   const copy = <T>(x: T | undefined | null): T | null => (x ? structuredClone(x) : null);
@@ -149,6 +150,19 @@ export function memoryStore(): Store {
       if (reviews.has(review.bookingId)) return false;
       reviews.set(review.bookingId, copy(review)!);
       return true;
+    },
+
+    async googleLink(shopId) {
+      return copy(googleLinks.get(shopId));
+    },
+    async saveGoogleLink(link) {
+      googleLinks.set(link.shopId, copy(link)!);
+    },
+    async deleteGoogleLink(shopId) {
+      googleLinks.delete(shopId);
+    },
+    async staleGoogleLinks(before) {
+      return [...googleLinks.values()].filter((l) => l.location && l.fetchedAt < before).map((l) => copy(l)!);
     },
 
     async photos(shopIds) {

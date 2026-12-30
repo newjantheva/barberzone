@@ -1,6 +1,8 @@
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type Api, type Mail, perform } from "../shared/api";
+import { demoGoogle } from "../shared/demoGoogle";
+import { type Google, GoogleAccessLost } from "../shared/google";
 import { memoryStore } from "../shared/memoryStore";
 import { runJobs } from "../shared/jobs";
 import type { Store } from "../shared/store";
@@ -23,6 +25,7 @@ function suite(makeStore: () => Promise<Store>) {
   let mails: Mail[];
   let sms: string[];
   let now: number;
+  let google: Google;
 
   function visitor(): Api {
     let session: string | null = null;
@@ -36,6 +39,7 @@ function suite(makeStore: () => Promise<Store>) {
           hashPassword: async (p) => `hash:${p}`,
           checkPassword: async (p, h) => h === `hash:${p}`,
           siteUrl: "http://site",
+          google,
         }, input),
     });
   }
@@ -55,6 +59,7 @@ function suite(makeStore: () => Promise<Store>) {
     store = await makeStore();
     mails = [];
     sms = [];
+    google = demoGoogle(() => now);
     now = at(MONDAY, 8 * 60);
   });
 
@@ -93,7 +98,7 @@ function suite(makeStore: () => Promise<Store>) {
     const { slug, serviceId } = await openShop(2);
     const startsAt = at(MONDAY, 10 * 60);
     const results = await Promise.allSettled(
-      Array.from({ length: 8 }, () => visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt, ...guest })),
+      Array.from({ length: 30 }, () => visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt, ...guest })),
     );
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
   });
@@ -234,6 +239,53 @@ function suite(makeStore: () => Promise<Store>) {
     expect(view.week[0]).toMatchObject({ count: 3, percent: 20 }); // 90 of 450 minutes
     expect(view.week[1]!.count).toBe(1);
     expect(view.week[5]!.percent).toBeNull();
+  });
+
+  it("connects Google with the owner's consent and keeps reviews for 30 days at most", async () => {
+    const { barber, slug } = await openShop();
+    await expect(barber.exportGoogleHours({})).rejects.toThrow("Forbind din Google");
+    const { state } = await barber.startGoogle({});
+    await expect(barber.finishGoogle({ code: "x", state: "gættet" })).rejects.toThrow("afbrudt");
+    await barber.finishGoogle({ code: "x", state });
+    await expect(barber.finishGoogle({ code: "x", state })).rejects.toThrow("afbrudt");
+    expect(await barber.getGoogle({})).toMatchObject({ connected: true, title: "Kniv & Kam", same: false, reviews: { count: 38 } });
+
+    expect((await visitor().getShop({ slug })).google).toBeNull();
+    await barber.showGoogleReviews({ show: true });
+    const seen = await visitor().getShop({ slug });
+    expect(seen.google).toMatchObject({ average: 4.7 });
+    expect(seen.rating).toBeNull(); // never mixed with our own
+    expect(JSON.stringify(seen)).not.toContain("accounts/1");
+
+    await barber.exportGoogleHours({});
+    expect(mails.at(-1)!.subject).toContain("Google-profil er ændret");
+    expect((await barber.getGoogle({})).same).toBe(true);
+
+    google.reviews = async () => { throw new GoogleAccessLost(); };
+    const jobs = { store, google, now: () => now, sendMail: () => {}, sendSms: () => {} };
+    now += 10 * 86_400_000;
+    await runJobs(jobs, 0);
+    expect((await visitor().getShop({ slug })).google).not.toBeNull();
+    now += 20 * 86_400_000;
+    expect((await visitor().getShop({ slug })).google).toBeNull();
+    await runJobs(jobs, 0);
+    expect((await store.googleLink((await barber.myShop({})).shop.id))!.reviews).toBeNull();
+    await barber.disconnectGoogle({});
+    expect(await barber.getGoogle({})).toMatchObject({ connected: false });
+  });
+
+  it("takes hours from Google and counts where customers come from", async () => {
+    const { barber, slug, serviceId } = await openShop(2);
+    const { state } = await barber.startGoogle({});
+    await barber.finishGoogle({ code: "x", state });
+    await barber.importGoogleHours({});
+    expect((await barber.myShop({})).chairs.map((x) => x.hours[5])).toEqual([{ from: 600, to: 840 }, { from: 600, to: 840 }]);
+    for (const [n, source] of (["google", "google", ""] as const).entries()) {
+      await visitor().book({ slug, serviceIds: [serviceId], chairId: null, startsAt: at(MONDAY, 600 + n * 30), ...guest, source });
+    }
+    now = at(MONDAY, 1100);
+    expect((await barber.getStats({})).sources).toEqual([{ name: "Google", count: 2 }, { name: "BarberZone og direkte", count: 1 }]);
+    await expect(barber.saveChannels({ instagram: "", facebook: "", tiktok: "", posts: ["https://evil.dk"] })).rejects.toThrow("ikke et opslag");
   });
 
   it("stores real pictures only, and one cover", async () => {

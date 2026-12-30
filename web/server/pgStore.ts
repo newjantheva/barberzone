@@ -1,23 +1,25 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { Taken, type Store } from "../shared/store";
-import type { Booking, Chair, Photo, Review, Service, Shop, User } from "../shared/types";
+import type { Booking, Chair, GoogleLink, Photo, Review, Service, Shop, User } from "../shared/types";
 
 // Field name in the app, column in the database.
 const SHOP_COLUMNS = {
   id: "id", slug: "slug", name: "name", description: "description", address: "address", zip: "zip", city: "city",
-  phone: "phone", cvr: "cvr", instagram: "instagram", mobilepay: "mobilepay", card: "card", cash: "cash",
+  phone: "phone", cvr: "cvr", instagram: "instagram", facebook: "facebook", tiktok: "tiktok", posts: "posts", mobilepay: "mobilepay", card: "card", cash: "cash",
   dropIn: "drop_in", closedHolidays: "closed_holidays", cancelHours: "cancel_hours", published: "published",
 } satisfies Record<keyof Shop, string>;
 const SHOP_FIELDS = Object.keys(SHOP_COLUMNS) as (keyof Shop)[];
 const SHOP = SHOP_FIELDS.map((f) => `${SHOP_COLUMNS[f]} as "${f}"`).join(", ");
 const shopValues = (s: Shop) => SHOP_FIELDS.map((f) => s[f]);
+const GOOGLE = `shop_id as "shopId", state, access, location, title, maps_url as "mapsUrl", review_url as "reviewUrl",
+  show_reviews as "showReviews", reviews, (extract(epoch from fetched_at) * 1000)::float8 as "fetchedAt"`;
 const USER = 'id, shop_id as "shopId", email, password_hash as "passwordHash"';
 const SERVICE = 'id, shop_id as "shopId", name, description, minutes, price';
 const CHAIR = 'id, shop_id as "shopId", name, hours';
 const BOOKING = `id, shop_id as "shopId", chair_id as "chairId", kind, service_ids as "serviceIds", service_name as "serviceName", price,
   (extract(epoch from starts_at) * 1000)::float8 as "startsAt", (extract(epoch from ends_at) * 1000)::float8 as "endsAt",
-  customer_name as "customerName", customer_phone as "customerPhone", customer_email as "customerEmail", note, status, reminded,
+  customer_name as "customerName", customer_phone as "customerPhone", customer_email as "customerEmail", note, status, reminded, source,
   (extract(epoch from created_at) * 1000)::float8 as "createdAt"`;
 
 const CONSTRAINTS: Record<string, "email" | "slug" | "time"> = {
@@ -40,6 +42,26 @@ export function pgStore(pool: pg.Pool): Store {
   const one = async <T>(sql: string, values: unknown[] = []) => (await many<T>(sql, values))[0] ?? null;
   const run = async (sql: string, values: unknown[] = []) => void (await pool.query(sql, values));
   const time = (ms: number) => new Date(ms);
+
+  /**
+   * One change to a shop's calendar at a time. The exclusion rule in schema.sql is what stops double
+   * booking, but on its own, simultaneous attempts can deadlock and make customers wait for seconds.
+   */
+  async function inTurn<T>(shopId: string, sql: string, values: unknown[]): Promise<T | null> {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [shopId]);
+      const { rows } = await client.query(sql, values);
+      await client.query("commit");
+      return (rows[0] as T) ?? null;
+    } catch (e) {
+      await client.query("rollback");
+      return translate(e);
+    } finally {
+      client.release();
+    }
+  }
 
   return {
     async createShop(s, u, c) {
@@ -120,24 +142,27 @@ export function pgStore(pool: pg.Pool): Store {
         `select ${BOOKING} from bookings where shop_id = any($1) and status <> 'cancelled' and starts_at < $3 and ends_at > $2 order by starts_at`,
         [ids, time(from), time(to)],
       ),
-    addBooking: (b, tokenHash) =>
-      run(
+    async addBooking(b, tokenHash) {
+      await inTurn(
+        b.shopId,
         `insert into bookings (id, shop_id, chair_id, kind, service_name, price, starts_at, ends_at,
-           customer_name, customer_phone, customer_email, note, status, token_hash, service_ids, reminded, created_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+           customer_name, customer_phone, customer_email, note, status, token_hash, service_ids, reminded, created_at, source)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
         [
           b.id, b.shopId, b.chairId, b.kind, b.serviceName, b.price, time(b.startsAt), time(b.endsAt),
-          b.customerName, b.customerPhone, b.customerEmail, b.note, b.status, tokenHash, b.serviceIds, b.reminded, time(b.createdAt),
+          b.customerName, b.customerPhone, b.customerEmail, b.note, b.status, tokenHash, b.serviceIds, b.reminded, time(b.createdAt), b.source,
         ],
-      ).catch(translate),
+      );
+    },
     bookingByToken: (hash) => one<Booking>(`select ${BOOKING} from bookings where token_hash=$1`, [hash]),
     setStatus: (shopId, id, from, to) =>
-      one<Booking>(`update bookings set status=$4 where shop_id=$1 and id=$2 and status=$3 returning ${BOOKING}`, [shopId, id, from, to]).catch(translate),
+      inTurn<Booking>(shopId, `update bookings set status=$4 where shop_id=$1 and id=$2 and status=$3 returning ${BOOKING}`, [shopId, id, from, to]),
     moveBooking: (shopId, id, startsAt, endsAt, reminded) =>
-      one<Booking>(
+      inTurn<Booking>(
+        shopId,
         `update bookings set starts_at=$3, ends_at=$4, reminded=$5 where shop_id=$1 and id=$2 and status='booked' returning ${BOOKING}`,
         [shopId, id, time(startsAt), time(endsAt), reminded],
-      ).catch(translate),
+      ),
     claimReminders: (now, until) =>
       many<Booking>(
         `update bookings set reminded=true where not reminded and status='booked' and starts_at > $1 and starts_at <= $2 returning ${BOOKING}`,
@@ -169,6 +194,18 @@ export function pgStore(pool: pg.Pool): Store {
       );
       return result.rowCount === 1;
     },
+
+    googleLink: (shopId) => one<GoogleLink>(`select ${GOOGLE} from google_links where shop_id=$1`, [shopId]),
+    saveGoogleLink: (l) =>
+      run(
+        `insert into google_links (shop_id, state, access, location, title, maps_url, review_url, show_reviews, reviews, fetched_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         on conflict (shop_id) do update set state=$2, access=$3, location=$4, title=$5, maps_url=$6, review_url=$7,
+           show_reviews=$8, reviews=$9, fetched_at=$10`,
+        [l.shopId, l.state, l.access, l.location, l.title, l.mapsUrl, l.reviewUrl, l.showReviews, l.reviews && JSON.stringify(l.reviews), time(l.fetchedAt)],
+      ),
+    deleteGoogleLink: (shopId) => run("delete from google_links where shop_id=$1", [shopId]),
+    staleGoogleLinks: (before) => many<GoogleLink>(`select ${GOOGLE} from google_links where location <> '' and fetched_at < $1 limit 100`, [time(before)]),
 
     photos: (ids) =>
       many<Photo>('select id, shop_id as "shopId", kind, chair_id as "chairId" from photos where shop_id = any($1) order by created_at', [ids]),

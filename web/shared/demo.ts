@@ -111,6 +111,7 @@ export async function addDemoData(
     const place = { address: s.address, zip: s.zip, city: s.city, phone: "00 00 00 00" };
     await call("signUp", { ...s.login, ...place, name: s.chairs[0]!.name, shopName: s.name });
     await call("saveShop", { ...place, ...s.more, name: s.name, description: s.description, cvr: "00000000", card: true, cash: true, closedHolidays: true });
+    await call("saveChannels", { instagram: s.more.instagram, facebook: s.more.instagram, tiktok: s.more.instagram, posts: [] });
     if (s.login === DEMO_LOGIN) {
       await call("addPhoto", { kind: "cover", chairId: null, data: photos.cover });
       for (const data of photos.work) await call("addPhoto", { kind: "work", chairId: null, data });
@@ -146,7 +147,7 @@ export async function addDemoData(
       const starts = days.filter((d) => d.starts.length)[n % 3]?.starts ?? [];
       const name = NAMES[random(NAMES.length)]!;
       if (starts.length) {
-        await call("book", { slug: shop.slug, serviceIds, chairId: null, startsAt: starts[random(starts.length)], name, phone: `000001${10 + n}`, email: "kunde@example.com" }, minutesAgo);
+        await call("book", { slug: shop.slug, serviceIds, chairId: null, startsAt: starts[random(starts.length)], name, phone: `000001${10 + n}`, email: "kunde@example.com", source: ["google", "instagram", "", "google"][n] }, minutesAgo);
       }
     }
 

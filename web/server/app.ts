@@ -41,6 +41,8 @@ export function createApp(options: Options) {
         styleSrc: ["'self'", "'unsafe-inline'"],
         fontSrc: ["'self'", "data:"],
         frameAncestors: ["'none'"],
+        // Posts, loaded only when a visitor asks for one.
+        frameSrc: ["https://www.instagram.com", "https://www.tiktok.com"],
         baseUri: ["'none'"],
         formAction: ["'self'"],
       },

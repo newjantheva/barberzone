@@ -43,6 +43,7 @@ npm run dev                                        # http://localhost:5173
 - Kalender med drop-in-kunder, lukket tid, udeblevne og dagens omsætning.
 - Kundekartotek og tal for de sidste 30 dage.
 - Klipninger, stole, arbejdstider og egne billeder.
+- Kanaler: bookinglinks til Google, Facebook, Instagram og TikTok, udvalgte opslag, og hvor kunderne kommer fra.
 - MobilePay-nummer, CVR, afbudsfrist og automatisk lukket på danske helligdage.
 
 ## Sådan hænger koden sammen
@@ -54,6 +55,8 @@ npm run dev                                        # http://localhost:5173
 | `web/src` | Siderne i React |
 
 Dobbeltbooking forhindres af databasen selv med en `exclude`-regel i `schema.sql`. Skemaet køres ved hver opstart.
+
+Integrationer og planen for dem står i [docs/integrationer.md](docs/integrationer.md).
 
 ## Test
 

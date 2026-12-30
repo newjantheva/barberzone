@@ -34,6 +34,8 @@ test("a barber opens a shop, a customer books and cancels", async ({ page, brows
   await customer.getByRole("searchbox").fill(shop);
   await customer.getByRole("button", { name: "Find en stol" }).click();
   await customer.getByRole("link", { name: shop, exact: true }).click();
+  await customer.waitForURL(/testshop/);
+  await customer.goto(`${customer.url()}?kilde=instagram`);
   await customer.locator("label", { hasText: "Skægtrim" }).click();
   await customer.locator(".times label").first().click();
   const time = await customer.locator(".times label").first().innerText();
@@ -92,6 +94,27 @@ test("a barber opens a shop, a customer books and cancels", async ({ page, brows
   await page.getByLabel("MobilePay-nummer").fill("12345");
   await page.getByRole("button", { name: "Gem ændringer" }).click();
   await expect(page.getByText("Gemt", { exact: true })).toBeVisible();
+
+  // Channels: a post on the shop's page, and where the customer came from
+  await page.getByRole("link", { name: "Kanaler" }).click();
+  await expect(page.getByRole("heading", { name: "Google-profil" })).toBeHidden(); // not set up on this server
+  await page.getByLabel("TikTok", { exact: true }).fill("https://www.tiktok.com/@minbarber");
+  await page.getByLabel("Opslag 1").fill("https://www.instagram.com/p/AbC123xyz/");
+  await page.getByRole("button", { name: "Gem", exact: true }).click();
+  await expect(page.getByText("Gemt", { exact: true })).toBeVisible();
+  await noSidewaysScroll(page);
+  const visitor = await context.newPage();
+  const asked: string[] = [];
+  await visitor.route(/instagram\.com/, (r) => (asked.push(r.request().url()), r.fulfill({ body: "ok" })));
+  await visitor.goto(`/${new URL(await page.evaluate(async (name) => {
+    const r = await fetch("/api/listShops", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: name }) });
+    return `http://x/${(await r.json())[0].slug}`;
+  }, shop)).pathname.slice(1)}`);
+  await visitor.getByRole("button", { name: "Vis fra Instagram" }).waitFor();
+  expect(asked).toEqual([]);
+  await visitor.getByRole("button", { name: "Vis fra Instagram" }).click();
+  await expect.poll(() => asked).toEqual(["https://www.instagram.com/p/AbC123xyz/embed/"]);
+  await visitor.close();
   await page.getByRole("link", { name: "Kunder" }).click();
   await expect(page.getByText("Kunde Kundesen")).toBeVisible();
   await noSidewaysScroll(page);

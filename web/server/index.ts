@@ -8,6 +8,7 @@ import { runJobs } from "../shared/jobs";
 import { createApp } from "./app";
 import { env } from "./env";
 import { checkPassword, hashPassword } from "./password";
+import { googleClient } from "./google";
 import { migrate, pgStore } from "./pgStore";
 import { smsSender } from "./sms";
 
@@ -18,12 +19,18 @@ await migrate(pool);
 const smtp = env.smtpUrl ? nodemailer.createTransport(env.smtpUrl) : null;
 if (!smtp) console.warn("SMTP_URL is not set: no mails will be sent.");
 
+const { google } = env;
+if (google.clientId && (!google.clientSecret || google.secret.length < 32)) {
+  throw new Error("GOOGLE_CLIENT_ID also needs GOOGLE_CLIENT_SECRET and a TOKEN_SECRET of at least 32 characters.");
+}
+
 const messages = {
   store: pgStore(pool),
   now: Date.now,
   sendMail: (mail: Mail) => {
     smtp?.sendMail({ ...mail, from: env.mailFrom }).catch((e: unknown) => console.error("A mail could not be sent", e));
   },
+  google: google.clientId ? googleClient({ ...google, redirectUri: `${env.siteUrl}/barber/google` }) : null,
   sendSms: smsSender(env.smsToken, env.smsUrl),
 };
 

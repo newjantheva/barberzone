@@ -1,8 +1,9 @@
 import { type FormEvent, useCallback, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
+import { isSource, parsePost, postFrame, postLink, SOURCE_NAMES } from "../../shared/channels";
 import { showPhone } from "../../shared/phone";
 import { DAYS, addDays, clock, dateOf, friendlyDate, timeOf, weekday } from "../../shared/time";
-import { api, photoUrl } from "../api";
+import { api, isDemo, photoUrl } from "../api";
 import { Area, Avatar, Cover, ErrorText, Field, Icon, Loading, Problem, Star, Stars, TimePicker, capital, decimal, duration, kr, useAction, useLoad, useTitle } from "../ui";
 
 type Data = Awaited<ReturnType<typeof api.getShop>>;
@@ -21,10 +22,11 @@ export function ShopPage() {
 
 const goTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 
-function Shop({ shop, services, chairs, photos, rating, reviews }: Data) {
+function Shop({ shop, services, chairs, photos, rating, reviews, google }: Data) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const today = dateOf(Date.now());
+  const source = params.get("kilde");
   // A link can carry a time from the front page, or an earlier visit to book again.
   const [serviceIds, setServiceIds] = useState(() => (params.get("klip") ?? "").split(",").filter((x) => services.some((s) => s.id === x)));
   const [chairId, setChairId] = useState(() => chairs.find((c) => c.id === params.get("stol"))?.id ?? null);
@@ -47,7 +49,7 @@ function Shop({ shop, services, chairs, photos, rating, reviews }: Data) {
     const v = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
     void run(async () => {
       try {
-        const { token } = await api.book({ slug: shop.slug, serviceIds: ids, chairId, startsAt, name: v.name!, phone: v.phone!, email: v.email!, note: v.note });
+        const { token } = await api.book({ slug: shop.slug, serviceIds: ids, chairId, startsAt, name: v.name!, phone: v.phone!, email: v.email!, note: v.note, source: isSource(source) ? source : "" });
         await navigate(`/tid/${token}`);
       } catch (problem) {
         setAttempt((n) => n + 1);
@@ -149,7 +151,9 @@ function Shop({ shop, services, chairs, photos, rating, reviews }: Data) {
             </form>
           )}
 
+          {shop.posts.length > 0 && <Posts posts={shop.posts} />}
           <Reviews reviews={reviews} chairs={chairs} />
+          {google && <GoogleReviews google={google} />}
           <About shop={shop} chairs={chairs} />
         </div>
 
@@ -199,8 +203,63 @@ function Reviews({ reviews, chairs }: Pick<Data, "reviews" | "chairs">) {
   );
 }
 
+/** Nothing is fetched from the networks, and no cookies are set, until the visitor asks to see a post. */
+function Posts({ posts }: { posts: string[] }) {
+  const [shown, setShown] = useState<string[]>([]);
+  return (
+    <section className="step">
+      <h2>Fra vores profiler</h2>
+      <p className="soft">Når du viser et opslag, kan Instagram eller TikTok sætte cookies.</p>
+      <ul className="posts">
+        {posts.map((address) => {
+          const post = parsePost(address);
+          if (!post) return null;
+          const name = SOURCE_NAMES[post.network];
+          return (
+            <li key={address} className={post.network}>
+              {shown.includes(address) ? (
+                <iframe src={postFrame(post)} title={`Opslag fra ${name}`} allow="fullscreen" referrerPolicy="strict-origin-when-cross-origin" />
+              ) : isDemo ? (
+                <a href={postLink(post)} target="_blank" rel="noreferrer"><Icon name="play" />Åbn på {name}</a>
+              ) : (
+                <button onClick={() => setShown([...shown, address])}><Icon name="play" />Vis fra {name}</button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function GoogleReviews({ google }: { google: NonNullable<Data["google"]> }) {
+  return (
+    <section className="step">
+      <h2>Anmeldelser på Google</h2>
+      <p>
+        <span className="score"><Star />{decimal(google.average)}</span> af 5 fra {google.count} anmeldelser på <a href={google.mapsUrl} target="_blank" rel="noreferrer" translate="no">Google Maps</a>
+      </p>
+      <p className="soft">De nyeste først. Google kontrollerer ikke, om anmelderen har været i shoppen.</p>
+      <ul className="reviews">
+        {google.list.map((r) => (
+          <li key={r.id}>
+            <Stars rating={r.rating} />
+            {r.text && <p>{r.text}</p>}
+            <small>{r.name}, <span translate="no">Google Maps</span></small>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function About({ shop, chairs }: Pick<Data, "shop" | "chairs">) {
   const today = weekday(dateOf(Date.now()));
+  const social = [
+    ["Instagram", shop.instagram && `https://www.instagram.com/${shop.instagram}/`],
+    ["Facebook", shop.facebook && `https://www.facebook.com/${shop.facebook}`],
+    ["TikTok", shop.tiktok && `https://www.tiktok.com/@${shop.tiktok}`],
+  ].filter((s): s is [string, string] => Boolean(s[1]));
   const pay = [shop.mobilepay && "MobilePay", shop.card && "kort", shop.cash && "kontanter"].filter(Boolean);
   return (
     <section className="step">
@@ -224,7 +283,12 @@ function About({ shop, chairs }: Pick<Data, "shop" | "chairs">) {
           <dt>Drop-in</dt><dd>{shop.dropIn ? "Du kan også bare komme forbi" : "Kun med tid"}</dd>
           {pay.length > 0 && <><dt>Betaling</dt><dd>{capital(pay.join(", "))}</dd></>}
           {shop.cancelHours > 0 && <><dt>Afbud</dt><dd>Senest {shop.cancelHours} timer før</dd></>}
-          {shop.instagram && <><dt>Instagram</dt><dd><a href={`https://www.instagram.com/${shop.instagram}/`} target="_blank" rel="noreferrer">@{shop.instagram}</a></dd></>}
+          {social.length > 0 && (
+            <>
+              <dt>Følg os</dt>
+              <dd className="social">{social.map(([name, url]) => <a key={name} href={url} target="_blank" rel="noreferrer">{name}</a>)}</dd>
+            </>
+          )}
           {shop.cvr && <><dt>CVR</dt><dd>{shop.cvr}</dd></>}
         </dl>
       </div>

@@ -9,7 +9,7 @@ import { PhotoButton } from "./photo";
 const DEFAULT_DAY = { from: 540, to: 1020 };
 
 /** "man til fre 9.00–17.00, lør 10.00–15.00" */
-function summary(hours: Hours): string {
+export function summary(hours: Hours): string {
   const groups: { first: number; last: number; text: string }[] = [];
   hours.forEach((h, n) => {
     if (!h) return;

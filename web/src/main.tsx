@@ -8,6 +8,7 @@ import { LogIn, NewPassword, ResetPassword, SignUp } from "./barber/Account";
 import { BarberLayout } from "./barber/BarberLayout";
 import { Calendar } from "./barber/Calendar";
 import { Chairs } from "./barber/Chairs";
+import { Channels, GoogleReturn } from "./barber/Channels";
 import { Customers } from "./barber/Customers";
 import { Overview } from "./barber/Overview";
 import { Services } from "./barber/Services";
@@ -70,6 +71,8 @@ createRoot(document.getElementById("root")!).render(
             <Route path="tal" element={<Stats />} />
             <Route path="klipninger" element={<Services />} />
             <Route path="stole" element={<Chairs />} />
+            <Route path="kanaler" element={<Channels />} />
+            <Route path="google" element={<GoogleReturn />} />
             <Route path="shop" element={<Settings />} />
           </Route>
           <Route path=":slug" element={<ShopPage />} />

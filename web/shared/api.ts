@@ -1,12 +1,15 @@
 import { z } from "zod";
 import { HORIZON_DAYS, freeSlots, gapsIn } from "./availability";
+import { MAX_POSTS, SOURCES, SOURCE_NAMES, isSource, parsePost, postLink } from "./channels";
+import { type Google, GoogleAccessLost, FORGET_AFTER, sameHours, shopHours } from "./google";
+import { facebookName, instagramName, tiktokName } from "./handles";
 import { holidayName } from "./holidays";
 import { MAX_WORK_PHOTOS } from "./limits";
 import * as mails from "./mails";
 import { parsePhone } from "./phone";
 import { Taken, type Store } from "./store";
 import { MINUTE, addDays, at, dateOf, friendlyDate, timeOf, weekday } from "./time";
-import type { Booking, Chair, Hours, Photo, Service, Shop, User } from "./types";
+import type { Booking, Chair, GoogleLink, Hours, Photo, Service, Shop, User } from "./types";
 
 // Every action in the app, with its input rules. The server exposes each one as
 // POST /api/<name>; the clickable demo calls them directly in the browser.
@@ -33,6 +36,8 @@ export type Context = {
   checkPassword: (password: string, hash: string) => Promise<boolean>;
   /** Where the site lives, for links in mails. */
   siteUrl: string;
+  /** Missing until the app has its own approval from Google. */
+  google?: Google | null;
 };
 
 type OwnerContext = Context & { user: User; shop: Shop };
@@ -147,6 +152,7 @@ export const actions = {
       services,
       chairs: chairs.map((chair) => ({ ...chair, nextFree: firstFree(c, shop, [chair], shortest, bookings)[0] ?? null })),
       photos,
+      google: await publicGoogle(c, shop.id),
       rating: ratingOf(reviews),
       reviews: reviews.slice(0, 30).map(({ id, name, rating, text, createdAt, chairId }) => ({ id, name, rating, text, createdAt, chairId })),
     };
@@ -178,6 +184,7 @@ export const actions = {
       phone,
       email,
       note: optional(300),
+      source: z.enum(["", ...SOURCES]).default(""),
     }),
     async (c, i) => {
       const shop = await visibleShop(c, i.slug);
@@ -201,6 +208,7 @@ export const actions = {
           customerPhone: i.phone,
           customerEmail: i.email,
           note: i.note,
+          source: i.source,
         });
         try {
           await c.store.addBooking(booking, await sha256(token));
@@ -330,6 +338,9 @@ export const actions = {
         phone: i.phone,
         cvr: "",
         instagram: "",
+        facebook: "",
+        tiktok: "",
+        posts: [],
         mobilepay: "",
         card: true,
         cash: true,
@@ -411,7 +422,6 @@ export const actions = {
       city: text("byen", 60),
       phone,
       cvr: z.string().transform((v) => v.replace(/\s/g, "")).pipe(z.string().regex(/^(\d{8})?$/, "Et CVR-nummer har 8 cifre.")),
-      instagram: z.string().trim().transform((v) => v.replace(/^@/, "")).pipe(z.string().regex(/^[\w.]{0,30}$/, "Skriv kun dit Instagram-navn, fx minbarber.")),
       mobilepay: z.string().transform((v) => v.replace(/\s/g, "")).pipe(z.string().regex(/^(\d{4,8})?$/, "Skriv dit MobilePay-nummer med cifre.")),
       card: z.boolean(),
       cash: z.boolean(),
@@ -424,6 +434,119 @@ export const actions = {
       return {};
     },
   ),
+
+  saveChannels: owner(
+    z.object({
+      instagram: instagramName,
+      facebook: facebookName,
+      tiktok: tiktokName,
+      posts: z.array(z.string().max(300)).max(MAX_POSTS, `Vis højst ${MAX_POSTS} opslag.`),
+    }),
+    async (c, i) => {
+      const posts = i.posts.filter((p) => p.trim()).map((p) => {
+        const post = parsePost(p);
+        if (!post) throw new ApiError("Et af linkene er ikke et opslag. Åbn opslaget på Instagram eller TikTok i en browser, og kopiér adressen.");
+        return post.network === "tiktok" ? p.trim().replace(/[?#].*$/, "") : postLink(post);
+      });
+      await c.store.updateShop({ ...c.shop, ...i, posts: [...new Set(posts)] });
+      return {};
+    },
+  ),
+
+  // ---- Google Business Profile ----
+
+  /** What the barber sees under Channels. Asks Google for the current hours. */
+  getGoogle: owner(none, async (c) => {
+    const link = await c.store.googleLink(c.shop.id);
+    const base = { available: Boolean(c.google), connected: Boolean(link?.access), lost: false, title: link?.title ?? "", showReviews: link?.showReviews ?? false };
+    const none = { choices: [], hours: null, same: false, reviews: null, reviewUrl: "" };
+    if (!c.google || !link?.access) return { ...base, ...none };
+    try {
+      const all = await c.google.locations(link.access);
+      const mine = all.find((l) => l.name === link.location);
+      return {
+        ...base,
+        choices: mine ? [] : all.map(({ name, title, address }) => ({ name, title, address })),
+        hours: mine?.hours ?? null,
+        same: Boolean(mine?.hours && sameHours(mine.hours, shopHours(await c.store.chairs([c.shop.id])))),
+        reviews: link.reviews && { average: link.reviews.average, count: link.reviews.count },
+        reviewUrl: link.reviewUrl,
+      };
+    } catch (e) {
+      if (!(e instanceof GoogleAccessLost)) throw googleTrouble(e);
+      return { ...base, ...none, lost: true };
+    }
+  }),
+
+  startGoogle: owner(none, async (c) => {
+    if (!c.google) throw new ApiError("Google er ikke slået til endnu.");
+    const state = randomToken();
+    const old = await c.store.googleLink(c.shop.id);
+    await c.store.saveGoogleLink({ ...(old ?? emptyGoogleLink(c.shop.id)), state });
+    return { url: c.google.consentUrl(state), state };
+  }),
+
+  /** The owner is back from Google. `state` proves that this shop asked. */
+  finishGoogle: owner(z.object({ code: z.string().min(1).max(2000), state: z.string().min(1).max(100) }), async (c, i) => {
+    const link = await c.store.googleLink(c.shop.id);
+    if (!c.google || !link?.state || link.state !== i.state) throw new ApiError("Forbindelsen til Google blev afbrudt. Prøv igen.");
+    const access = await askGoogle(c.google.exchange(i.code));
+    const fresh = { ...emptyGoogleLink(c.shop.id), access };
+    await c.store.saveGoogleLink(fresh);
+    const all = await askGoogle(c.google.locations(access));
+    if (!all.length) throw new ApiError("Google-kontoen har ingen virksomhedsprofil. Log ind med den konto, der ejer profilen.");
+    if (all.length === 1) await useLocation(c, c.google, fresh, all[0]!.name);
+    return {};
+  }),
+
+  chooseGoogle: owner(z.object({ location: z.string().max(200) }), async (c, i) => {
+    const { google, link } = await needGoogle(c, false);
+    await useLocation(c, google, link, i.location);
+    return {};
+  }),
+
+  /** Google's hours become every chair's hours. */
+  importGoogleHours: owner(none, async (c) => {
+    const { google, link } = await needGoogle(c);
+    const hours = (await askGoogle(google.locations(link.access))).find((l) => l.name === link.location)?.hours;
+    if (!hours) throw new ApiError("Der er ingen åbningstider på Google-profilen.");
+    for (const chair of await c.store.chairs([c.shop.id])) await c.store.saveChair({ ...chair, hours });
+    return {};
+  }),
+
+  /** Our hours, and the public holidays a year ahead, go to Google. Only when the owner asks. */
+  exportGoogleHours: owner(none, async (c) => {
+    const { google, link } = await needGoogle(c);
+    const hours = shopHours(await c.store.chairs([c.shop.id]));
+    if (!hours.some(Boolean)) throw new ApiError("Giv mindst én stol arbejdstider først.");
+    const today = dateOf(c.now());
+    const closed = Array.from({ length: 365 }, (_, d) => addDays(today, d)).filter((d) => closedFor(c.shop, d) && hours[weekday(d)]);
+    await askGoogle(google.setHours(link.access, link.location, hours, closed));
+    c.sendMail(mails.googleChanged(c.user.email, c.shop, "Åbningstiderne"));
+    return {};
+  }),
+
+  addGoogleBooking: owner(none, async (c) => {
+    const { google, link } = await needGoogle(c);
+    if (!c.shop.published) throw new ApiError("Åbn for booking, før du sætter linket på Google.");
+    await askGoogle(google.setBookingLink(link.access, link.location, `${c.siteUrl}/${c.shop.slug}?kilde=google`));
+    c.sendMail(mails.googleChanged(c.user.email, c.shop, "Bookinglinket"));
+    return {};
+  }),
+
+  showGoogleReviews: owner(z.object({ show: z.boolean() }), async (c, i) => {
+    const { link } = await needGoogle(c);
+    await c.store.saveGoogleLink({ ...link, showReviews: i.show });
+    return {};
+  }),
+
+  disconnectGoogle: owner(none, async (c) => {
+    const link = await c.store.googleLink(c.shop.id);
+    // Our copy goes even if Google can't be reached.
+    if (link?.access) await c.google?.revoke(link.access).catch(() => {});
+    await c.store.deleteGoogleLink(c.shop.id);
+    return {};
+  }),
 
   setPublished: owner(z.object({ published: z.boolean() }), async (c, i) => {
     if (i.published) {
@@ -615,6 +738,7 @@ export const actions = {
       recent: sum(recent),
       before: sum(all.filter((b) => b.startsAt < middle)),
       services: [...names].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 5),
+      sources: sourcesOf(recent),
       weekdays: open.map((minutes, n) => (minutes > 0 ? Math.min(100, Math.round((used[n]! / minutes) * 100)) : null)),
     };
   }),
@@ -806,6 +930,7 @@ function newBooking(c: Context, shopId: string, chairId: string, startsAt: numbe
     customerEmail: "",
     note: "",
     status: "booked",
+    source: "",
     reminded: true,
     createdAt: c.now(),
     ...rest,
@@ -853,4 +978,52 @@ function imageType(b: Uint8Array): string | null {
   if (text(1, 4) === "PNG") return "image/png";
   if (text(0, 4) === "RIFF" && text(8, 12) === "WEBP") return "image/webp";
   return null;
+}
+
+const emptyGoogleLink = (shopId: string): GoogleLink => ({
+  shopId, state: "", access: "", location: "", title: "", mapsUrl: "", reviewUrl: "", showReviews: false, reviews: null, fetchedAt: 0,
+});
+
+function googleTrouble(e: unknown): ApiError {
+  if (e instanceof GoogleAccessLost) return new ApiError("Vi har ikke længere adgang til din Google-profil. Forbind den igen.", 409);
+  console.error("Google", e);
+  return new ApiError("Google svarer ikke lige nu. Prøv igen om lidt.", 502);
+}
+
+const askGoogle = <T>(answer: Promise<T>): Promise<T> =>
+  answer.catch((e: unknown) => {
+    throw googleTrouble(e);
+  });
+
+async function needGoogle(c: OwnerContext, located = true) {
+  const link = await c.store.googleLink(c.shop.id);
+  if (!c.google || !link?.access || (located && !link.location)) throw new ApiError("Forbind din Google-profil først.");
+  return { google: c.google, link };
+}
+
+async function useLocation(c: Context, google: Google, link: GoogleLink, location: string) {
+  const mine = (await askGoogle(google.locations(link.access))).find((l) => l.name === location);
+  if (!mine) throw new ApiError("Den profil findes ikke længere. Vælg en anden.");
+  // The profile is worth having without the reviews; the daily job tries again.
+  const reviews = await google.reviews(link.access, location).catch(() => null);
+  await c.store.saveGoogleLink({
+    ...link, location, title: mine.title, mapsUrl: mine.mapsUrl, reviewUrl: mine.reviewUrl, reviews, fetchedAt: reviews ? c.now() : 0,
+  });
+}
+
+/** Google's reviews stand apart from ours: never mixed, averaged together or kept too long. */
+async function publicGoogle(c: Context, shopId: string) {
+  const link = await c.store.googleLink(shopId);
+  if (!link?.showReviews || !link.reviews?.count || c.now() - link.fetchedAt > FORGET_AFTER) return null;
+  return { ...link.reviews, list: link.reviews.list.slice(0, 5), mapsUrl: link.mapsUrl, reviewUrl: link.reviewUrl };
+}
+
+function sourcesOf(bookings: Booking[]) {
+  const online = bookings.filter((b) => b.kind === "booking" && b.customerEmail);
+  const names = new Map<string, number>();
+  for (const b of online) {
+    const name = isSource(b.source) ? SOURCE_NAMES[b.source] : "BarberZone og direkte";
+    names.set(name, (names.get(name) ?? 0) + 1);
+  }
+  return [...names].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
 }

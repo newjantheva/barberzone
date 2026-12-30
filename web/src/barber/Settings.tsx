@@ -59,7 +59,7 @@ export function Settings() {
             setSaved(false);
             await api.saveShop({
               name: v.name!, description: v.description, address: v.address!, zip: v.zip!, city: v.city!, phone: v.phone!,
-              cvr: v.cvr!, instagram: v.instagram!, mobilepay: v.mobilepay!, cancelHours: Number(v.cancelHours),
+              cvr: v.cvr!, mobilepay: v.mobilepay!, cancelHours: Number(v.cancelHours),
               card: "card" in v, cash: "cash" in v, dropIn: "dropIn" in v, closedHolidays: "closedHolidays" in v,
             });
             await reload();
@@ -74,10 +74,7 @@ export function Settings() {
             <Field label="By" name="city" required maxLength={60} defaultValue={shop.city} />
           </div>
           <Field label="Telefon" name="phone" type="tel" required defaultValue={showPhone(shop.phone)} />
-          <div className="pair">
-            <Field label="CVR-nummer" name="cvr" inputMode="numeric" defaultValue={shop.cvr} hint="Kunderne kan se det." />
-            <Field label="Instagram" name="instagram" autoCapitalize="none" defaultValue={shop.instagram} placeholder="minbarber" />
-          </div>
+          <Field label="CVR-nummer" name="cvr" inputMode="numeric" defaultValue={shop.cvr} hint="Kunderne kan se det." />
           <h3>Betaling</h3>
           <Field label="MobilePay-nummer" name="mobilepay" inputMode="numeric" defaultValue={shop.mobilepay} hint="Står på kundens booking. Betalingen sker stadig hos dig i shoppen." />
           <div className="toggles">

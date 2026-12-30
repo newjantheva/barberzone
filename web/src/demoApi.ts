@@ -1,5 +1,6 @@
 import { ApiError, perform } from "../shared/api";
 import { addDemoData } from "../shared/demo";
+import { demoGoogle } from "../shared/demoGoogle";
 import { memoryStore } from "../shared/memoryStore";
 import { RequestError, demoPhotos } from "./api";
 import cover from "./demo/cover.jpg?inline";
@@ -23,6 +24,7 @@ const base = {
   hashPassword: async (p: string) => p,
   checkPassword: async (p: string, hash: string) => p === hash,
   siteUrl: "",
+  google: demoGoogle(Date.now),
 };
 const ready = addDemoData(base, { cover: base64(cover), work: [work1, work2, work3].map(base64) });
 let session: string | null = null;

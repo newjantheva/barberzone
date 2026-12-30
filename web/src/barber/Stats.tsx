@@ -1,3 +1,4 @@
+import { Link } from "react-router";
 import { DAYS } from "../../shared/time";
 import { api } from "../api";
 import { Loading, Problem, capital, kr, useLoad, useTitle } from "../ui";
@@ -34,6 +35,14 @@ export function Stats() {
             <Bars rows={data.services.map((s) => ({ name: s.name, part: (s.count / most) * 100, text: String(s.count) }))} />
           ) : (
             <p>Ingen klipninger endnu.</p>
+          )}
+        </section>
+        <section>
+          <h3>Hvor onlinekunderne kom fra</h3>
+          {data.sources.length ? (
+            <Bars rows={data.sources.map((s) => ({ name: s.name, part: (s.count / data.sources[0]!.count) * 100, text: String(s.count) }))} />
+          ) : (
+            <p>Ingen endnu. Hent dine links under <Link to="/barber/kanaler">Kanaler</Link>.</p>
           )}
         </section>
       </div>

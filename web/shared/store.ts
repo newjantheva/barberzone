@@ -1,4 +1,4 @@
-import type { Booking, BookingStatus, Chair, Photo, Review, Service, Shop, User } from "./types";
+import type { Booking, BookingStatus, Chair, GoogleLink, Photo, Review, Service, Shop, User } from "./types";
 
 /** Thrown when a unique value (email, slug) or a time in a chair is already taken. */
 export class Taken extends Error {
@@ -52,6 +52,12 @@ export interface Store {
   reviews(shopIds: string[]): Promise<Review[]>;
   /** False when the visit already has a review. */
   addReview(review: Review): Promise<boolean>;
+
+  googleLink(shopId: string): Promise<GoogleLink | null>;
+  saveGoogleLink(link: GoogleLink): Promise<void>;
+  deleteGoogleLink(shopId: string): Promise<void>;
+  /** Finished connections whose reviews were fetched before `before`. */
+  staleGoogleLinks(before: number): Promise<GoogleLink[]>;
 
   photos(shopIds: string[]): Promise<Photo[]>;
   addPhoto(photo: Photo, data: Uint8Array, type: string): Promise<void>;

@@ -50,6 +50,17 @@ export const cancelledByCustomer = (b: Booking, shop: Shop): Mail => ({
 Din tid ${when(b)} hos ${shop.name} er aflyst. Du skal ikke gøre mere.`,
 });
 
+/** Google asks apps to tell the owner about every change to the profile. */
+export const googleChanged = (to: string, shop: Shop, what: string): Mail => ({
+  to,
+  subject: `Din Google-profil er ændret fra BarberZone`,
+  text: `Hej
+
+${what} på Google-profilen for ${shop.name} er opdateret fra BarberZone, fordi du trykkede på knappen under Kanaler.
+
+Var det ikke dig, så skift din adgangskode til BarberZone, og ret profilen hos Google.`,
+});
+
 export const resetPassword = (to: string, link: string): Mail => ({
   to,
   subject: "Vælg en ny adgangskode til BarberZone",

@@ -28,6 +28,7 @@ export function BarberLayout() {
         <NavLink to="/barber/tal"><Icon name="chart" />Tal</NavLink>
         <NavLink to="/barber/klipninger"><Icon name="scissors" />Klipninger</NavLink>
         <NavLink to="/barber/stole"><Icon name="chair" />Stole</NavLink>
+        <NavLink to="/barber/kanaler"><Icon name="link" />Kanaler</NavLink>
         <NavLink to="/barber/shop"><Icon name="shop" />Shop</NavLink>
       </nav>
       {!shop.published && (

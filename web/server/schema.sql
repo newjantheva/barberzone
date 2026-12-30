@@ -121,3 +121,24 @@ create table if not exists photos (
   created_at timestamptz not null default clock_timestamp()
 );
 create index if not exists photos_shop on photos (shop_id);
+
+alter table shops
+  add column if not exists facebook text not null default '',
+  add column if not exists tiktok text not null default '',
+  add column if not exists posts text[] not null default '{}';
+
+alter table bookings add column if not exists source text not null default '';
+
+create table if not exists google_links (
+  shop_id uuid primary key references shops on delete cascade,
+  state text not null,
+  -- Encrypted by the app; see server/google.ts.
+  access text not null,
+  location text not null,
+  title text not null,
+  maps_url text not null,
+  review_url text not null,
+  show_reviews boolean not null,
+  reviews jsonb,
+  fetched_at timestamptz not null
+);

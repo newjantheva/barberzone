@@ -1,3 +1,5 @@
+import type { Source } from "./channels";
+
 /** One entry per weekday, Monday first. Minutes since midnight; null is closed. */
 export type Hours = ({ from: number; to: number } | null)[];
 
@@ -11,7 +13,12 @@ export type Shop = {
   city: string;
   phone: string;
   cvr: string;
+  /** Names on the networks, empty when the shop isn't there. */
   instagram: string;
+  facebook: string;
+  tiktok: string;
+  /** Addresses of posts to show, see parsePost. */
+  posts: string[];
   /** The shop's MobilePay number, empty when it doesn't take MobilePay. */
   mobilepay: string;
   card: boolean;
@@ -56,6 +63,8 @@ export type Booking = {
   /** True when the customer has had, or doesn't need, a reminder. */
   reminded: boolean;
   createdAt: number;
+  /** Which link the customer came by. */
+  source: Source;
 };
 
 export type Review = {
@@ -73,3 +82,24 @@ export type PhotoKind = "cover" | "work" | "chair";
 export type Photo = { id: string; shopId: string; kind: PhotoKind; chairId: string | null };
 
 export type User = { id: string; shopId: string; email: string; passwordHash: string };
+
+export type GoogleReviews = {
+  average: number;
+  count: number;
+  list: { id: string; name: string; rating: number; text: string; createdAt: number }[];
+};
+
+/** A shop's connection to its Google Business Profile. */
+export type GoogleLink = {
+  shopId: string;
+  /** Set while the owner is at Google; empty afterwards. */
+  state: string;
+  access: string;
+  location: string;
+  title: string;
+  mapsUrl: string;
+  reviewUrl: string;
+  showReviews: boolean;
+  reviews: GoogleReviews | null;
+  fetchedAt: number;
+};
